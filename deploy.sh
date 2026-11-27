@@ -10,7 +10,7 @@
 #
 # 뷰어 이미지는 로컬에서 빌드해 docker save/load 로 전송합니다(서버에서는 빌드하지 않음).
 # 서버 요구사항: ubuntu, SSH 키 접속, sudo(비밀번호 없이). docker·openpyxl 이 없으면 apt 로 설치합니다.
-# 서버의 claude CLI 로그인은 직접 해 두어야 합니다(AI 검토용, 없으면 건너뜀).
+# 서버의 claude CLI 로그인은 직접 해 두어야 합니다(멀티 agent LLM 호출용, 없으면 LLM 단계만 건너뜀).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -39,12 +39,13 @@ echo "==> 대상: $REMOTE:~/$DIR"
 echo "==> 코드 동기화"
 rsync -az --delete-after \
   --include='/*.py' --include='/run_daily.sh' --include='/CLAUDE.md' \
+  --include='/collect/' --include='/collect/*.py' --include='/agents/' --include='/agents/*.py' \
   --include='/viewer/' --include='/viewer/*.py' \
   --include='/viewer/docker-compose.yml' --include='/viewer/config/' \
   --include='/viewer/config/users.example.json' \
   --exclude='*' \
   --filter='P /daily_report/' --filter='P /holdings/' --filter='P /logs/' \
-  --filter='P /viewer/config/users.json' --filter='P /fund_cache.json' --filter='P /turn.json' \
+  --filter='P /viewer/config/users.json' --filter='P /fund_cache.json' --filter='P /turn.json' --filter='P /cache/' \
   ./ "$REMOTE:$DIR/"
 
 echo "==> 기존 리포트·보유종목 데이터 복사 (서버에 없는 파일만)"
@@ -133,11 +134,11 @@ CRON="$((MIN % 60)) $((MIN / 60)) * * * $HOME/$DIR/run_daily.sh"
 ( crontab -l 2>/dev/null | grep -vF "$HOME/$DIR/run_daily.sh" || true; echo "$CRON" ) | crontab -
 echo "  cron: $CRON  (서버 TZ $(date +%Z) $OFF → 07:00 KST)"
 
-# --- claude CLI 확인 (AI 검토) ---
+# --- claude CLI 확인 (멀티 agent) ---
 if command -v claude >/dev/null || [ -x ~/.local/bin/claude ]; then
   echo "  claude CLI: $(command -v claude || echo ~/.local/bin/claude)"
 else
-  echo "  경고: claude CLI 가 없어 AI 검토는 건너뜁니다."
+  echo "  경고: claude CLI 가 없어 멀티 agent의 LLM 단계는 건너뜁니다."
 fi
 
 if [ "$RUN_NOW" = 1 ]; then

@@ -4,6 +4,7 @@
 2. turn.run_all() 로 SPY / QQQ / KODEX200 상위 20개 추세 판정
 3. daily_report/YYYY-MM-DD.html 저장 (+ latest.html), 판정 결과는 daily_report/data/YYYY-MM-DD.json
 4. 직전 리포트 JSON 과 비교해 신규 상승전환 / 이탈 종목 표시
+5. 멀티 agent 파이프라인(agents/pipeline.py) 결과로 시장 심리 카드와 매수 판단 섹션 표시
 """
 import datetime as dt
 import glob
@@ -21,8 +22,6 @@ OUT = os.path.join(BASE, "daily_report")
 DATA = os.path.join(OUT, "data")
 sys.path.insert(0, BASE)
 import turn  # noqa: E402
-import fundamentals  # noqa: E402
-import ai_review  # noqa: E402
 
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"}
 SOURCES = {
@@ -162,7 +161,7 @@ def name_of(t, name):
 def fmt_px(t, x):
     if x is None:
         return "-"
-    return f"{x:,.0f}원" if t.endswith(".KS") else f"${x:,.2f}"
+    return f"{x:,.0f}원" if t.endswith((".KS", ".KQ")) else f"${x:,.2f}"
 
 
 def prev_snapshot(today):
@@ -305,13 +304,11 @@ def _etf_agg(lists, res):
     return out
 
 
-GRADE_RANK = {"A": 4, "B": 3, "C": 2, "N/A": 1, "D": 0}
 GRADE_COLOR = {"A": "--up", "B": "--trend", "C": "--warn", "D": "--down", "N/A": "--muted"}
-AI_COLOR = {"유지": "--trend", "주의": "--warn", "보류": "--down"}
 
 
 def closing_section(lists, ok, meta, etf_self, prev, log):
-    """리포트 마지막: ETF별 추세 요약 + 규칙 기반 매수 후보."""
+    """ETF별 추세 요약. (매수 추천은 멀티 agent 섹션 agents/report.py로 대체)"""
     cur = _etf_agg(lists, ok)
     old = _etf_agg(prev["lists"], prev["res"]) if prev else {}
 
@@ -351,170 +348,14 @@ def closing_section(lists, ok, meta, etf_self, prev, log):
     etf_tbl = ("<div class=tw><table><thead><tr><th>ETF</th><th>ETF 자체 추세</th><th>상승 비중<br>(전환+유지)</th>"
                "<th>하락추세 비중</th><th>상위 3종목 상태</th><th>판단</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
 
-    # ── 매수 후보 (규칙 기반)
-    def wmax(t):
-        return max(float(e.split()[-1][:-1]) for e in meta[t]["etfs"])
-
-    fund = {}
-
-    def fund_cell(t):
-        d = fund.get(t)
-        gr, ax, fin = fundamentals.grade(d)
-        if not d:
-            return f"<span class=badge style='--c:var(--muted)'>N/A</span><div class=sub>재무 데이터 없음</div>"
-        pe = d["fpe"] if d.get("fpe") and d["fpe"] > 0 else d.get("pe")
-        f = lambda v, suf="": "-" if v is None else f"{v:.1f}{suf}"
-        if fin:
-            nums = f"PER {f(pe)} · PBR {f(d.get('pb'))} · ROE {f(d.get('roe'), '%')} · 성장 {f(d.get('growth'), '%')}"
-        else:
-            nums = (f"PER {f(pe)} · PEG {f(d.get('peg'))} · ROE {f(d.get('roe'), '%')} · 영업이익률 {f(d.get('opm'), '%')}"
-                    f" · 부채비율 {f(d.get('de'))} · 성장 {f(d.get('growth'), '%')}")
-        axes = " ".join(f"{k}{'✓' if v else '✗' if v is False else '–'}" for k, v in ax.items())
-        return (f"<span class=badge style='--c:var({GRADE_COLOR[gr]})'>{gr}</span> "
-                f"<span class=sub>{axes}{' · 금융업 기준' if fin else ''}</span><div class=sub>{nums}</div>")
-
-    ai = None
-
-    def ai_row(t):
-        """종목 행 바로 아래에 전체 폭으로 붙이는 AI 검토 행."""
-        r = (ai or {}).get("reviews", {}).get(t)
-        if not r:
-            return ""
-        ev = f" <span class=aiev>📅 {html.escape(r['next_event'])}</span>" if r.get("next_event") else ""
-        flags = " ".join(f"<span class=aiflag>{html.escape(x)}</span>" for x in r.get("risk_flags", []))
-        return (f"<tr class=ai style='--c:var({AI_COLOR.get(r['verdict'], '--muted')})'><td colspan=7><span class=ailbl>AI 검토</span>"
-                f"<span class=badge>{html.escape(r['verdict'])}</span> "
-                f"{html.escape(r.get('comment', ''))}{ev}"
-                + (f"<div class=aiflags>{flags}</div>" if flags else "") + "</td></tr>")
-
-    def rec_row(t, entry, stop, why):
-        a = ok[t]
-        risk = (entry - stop) / entry * 100 if entry and stop and stop < entry else None
-        sub = ai_row(t)
-        return (f"<tr{' class=hasai' if sub else ''}><td>{name_link(t, meta[t]['name'], a.get('exch'))}<div class=sub>{html.escape(', '.join(meta[t]['etfs']))}</div></td>"
-                f"<td class=num>{fmt_px(t, a['last'])}</td><td class=num>{entry_label(t, entry, a)}</td>"
-                f"<td class=num>{fmt_px(t, stop)}</td><td class=num>{'-' if risk is None else f'{risk:.1f}%'}</td>"
-                f"<td style='white-space:normal;min-width:260px'>{fund_cell(t)}</td>"
-                f"<td style='white-space:normal'>{why}</td></tr>{sub}")
-
-    def entry_label(t, entry, a):
-        return "현재가 부근" if abs(entry / a["last"] - 1) < 0.005 else f"{fmt_px(t, entry)} 돌파 시"
-
-    A, B, C, hot = [], [], [], []
-    for t, a in ok.items():
-        if not a:
-            continue
-        g = group(a["state"])
-        ext = (a["last"] / a["conf"] - 1) * 100 if a.get("conf") else None
-        if g in ("상승전환 확인", "상승추세 유지", "전환 진행") and a["rsi"] > 75:
-            hot.append(t)
-            continue
-        if g == "상승전환 확인" and a["rsi"] <= 72 and ext is not None and ext <= 8:
-            stop = a["last_low"] if a.get("last_low") and a["last_low"] < a["last"] else a["conf"] * 0.95
-            vol = a.get("brk_vol")
-            why = (f"높은 저점 + 직전 고점 돌파 (기준가 대비 +{ext:.1f}%)"
-                   + (f", 돌파 거래량 {vol:.1f}배" if vol else "") + f", RSI {a['rsi']:.0f}")
-            A.append(((vol or 0) + wmax(t) / 10, t, a["last"], stop, why))
-        elif g == "상승추세 유지" and 40 <= a["rsi"] <= 62 and a.get("ma50") and 0 <= a["last"] / a["ma50"] - 1 <= 0.04:
-            gap50 = (a["last"] / a["ma50"] - 1) * 100
-            why = f"상승추세 중 50일선 부근 눌림 (50일선 +{gap50:.1f}%), RSI {a['rsi']:.0f}"
-            B.append((wmax(t), t, a["last"], a["ma50"] * 0.97, why))
-        elif (g in ("전환 진행", "바닥 반등 시도", "반등 중") or (g in ("하락추세", "조정 중") and a["a50"])) \
-                and a.get("conf_gap") is not None and 0 < a["conf_gap"] <= 3 and a.get("last_low"):
-            why = f"{html.escape(a['state'])}, 전환 기준가까지 +{a['conf_gap']:.1f}% — 거래량 동반 돌파 확인 후 진입"
-            C.append((-a["conf_gap"], t, a["conf"], a["last_low"], why))
-
-    # 재무 분석: 후보 종목만 조회(7일 캐시). D 등급은 추천에서 제외해 '재무 취약'으로 분리
-    fund.update(fundamentals.get_many([x[1] for x in A + B + C], log))
-    weak = []
-
-    def rank(items, label):
-        keep = []
-        for key, t, entry, stop, why in items:
-            gr = fundamentals.grade(fund.get(t))[0]
-            if gr == "D":
-                weak.append((t, label))
-                continue
-            keep.append((GRADE_RANK[gr], key, t, entry, stop, why))
-        keep.sort(key=lambda x: (-x[0], -x[1]))  # 재무 등급 우선, 같은 등급은 기술 점수 순
-        return [(t, entry, stop, why) for _, _, t, entry, stop, why in keep[:6]]
-
-    picks = {"추세전환": rank(A, "추세전환"), "눌림목": rank(B, "눌림목"), "돌파 대기": rank(C, "돌파 대기")}
-
-    # Claude 검토: 규칙으로 확정된 후보에 의견만 붙인다(순위·포함 여부는 바꾸지 않음)
-    cands = []
-    for label, items in picks.items():
-        for t, entry, stop, why in items:
-            a, d = ok[t], fund.get(t) or {}
-            cands.append({
-                "ticker": t, "name": name_of(t, meta[t]["name"]), "market": "KRX" if t.endswith(".KS") else "US",
-                "category": label, "etfs": meta[t]["etfs"], "price": a["last"], "entry": entry, "stop": stop,
-                "technical": {k: a.get(k) for k in ("state", "date", "rsi", "dd", "a50", "a200", "gc", "hl", "brk",
-                                                    "macd", "conf", "conf_gap", "brk_vol", "ma50")},
-                "rule_reason": html.unescape(why),
-                "fundamental_grade": fundamentals.grade(d)[0],
-                "fundamentals": {k: v for k, v in d.items() if v is not None},
-            })
-    ai = ai_review.review(cands, log)
-    A, B, C = ([rec_row(*x) for x in picks[k]] for k in ("추세전환", "눌림목", "돌파 대기"))
-
-    def rec_tbl(items, empty):
-        if not items:
-            return f"<p class=empty>{empty}</p>"
-        return ("<div class=tw><table><thead><tr><th>종목</th><th>현재가</th><th>매수 기준</th><th>손절 기준</th>"
-                "<th>위험폭</th><th>재무</th><th>기술적 근거</th></tr></thead><tbody>"
-                + "".join(items) + "</tbody></table></div>")
-
-    ai_html = ""
-    if ai:
-        cnt = {v: sum(r["verdict"] == v for r in ai["reviews"].values()) for v in ai_review.VERDICTS}
-        ai_html = (f"<div class=card style='margin:12px 0'><b>🤖 AI 검토 요약</b> "
-                   f"<span class=sub>{html.escape(ai['model'])} · {html.escape(ai['ts'][:16].replace('T', ' '))}"
-                   f"{' · 웹 검색' if ai.get('web_search') else ' · 웹 검색 없음'} · "
-                   + " / ".join(f"{k} {v}" for k, v in cnt.items()) + "</span>"
-                   f"<div style='margin-top:6px'>{html.escape(ai.get('summary', ''))}</div>"
-                   "<div class=sub style='margin-top:6px'>후보 선정과 순위는 위 규칙 그대로이며, AI 검토는 뉴스·일정 기반 참고 의견입니다. "
-                   "유지: 특이 악재 없음 · 주의: 이벤트 리스크로 비중 축소/이벤트 후 진입 고려 · 보류: 구체적 악재 확인. 사실 여부는 직접 확인하세요.</div></div>")
-
-    weak_html = ""
-    if weak:
-        weak_html = ("<p class=note>🚫 기술적 조건은 맞지만 재무 D등급(평가 축 대부분 미달)이라 제외: " +
-                     ", ".join(f"{html.escape(name_of(t, meta[t]['name']))}({lb})" for t, lb in weak) + "</p>")
-
-    hot_html = ""
-    if hot:
-        hot_html = ("<p class=note>⚠️ 추세는 좋지만 단기 과열(RSI&gt;75)로 추격매수 주의: " +
-                    ", ".join(f"{html.escape(name_of(t, meta[t]['name']))}(RSI {ok[t]['rsi']:.0f})" for t in hot) + "</p>")
-
     return f"""
 <h2>📋 ETF별 추세 요약</h2>
 <p class="sub">상승/하락 비중은 분석 대상 상위 종목의 ETF 내 비중 합 기준 · 강세: 상승 60% 이상 · 약세: 하락추세 60% 이상</p>
 {etf_tbl}
-
-<h2>🎯 매수 추천 종목 (기술적 + 재무 규칙 기반)</h2>
-<p class="sub">구분별 최대 6개, 재무 등급 우선·같은 등급은 기술 점수 순 · 손절 기준을 이탈하면 추세 판단이 틀린 것으로 보고 정리 · 위험폭 = (매수 기준 − 손절 기준) ÷ 매수 기준</p>
-<div class="tw"><table class="crit"><tbody>
-<tr><td><b>재무 등급</b></td><td>4개 축 통과 비율 — A 75%↑ · B 50%↑ · C 25%↑ · D 미만(추천 제외) · N/A 데이터 부족 &nbsp; (✓ 통과 ✗ 미달 – 평가 제외)</td></tr>
-<tr><td>일반 업종</td><td>가치: 선행 PER ≤ 25 또는 PEG ≤ 1.5 · 수익성: ROE ≥ 12%, 영업이익률 ≥ 10%, FCF 마진 ≥ 5% 중 2개 · 안정성: 부채비율 ≤ 1.0 · 성장: 3년 매출성장 전망 ≥ 5%</td></tr>
-<tr><td>금융업</td><td>가치: PBR ≤ 1.5 또는 PER ≤ 15 · 수익성: ROE ≥ 10% · 안정성: 평가 제외 · 성장: 3년 매출성장 전망 ≥ 3%</td></tr>
-</tbody></table></div>
-{ai_html}
-<h3>① 추세전환 매수 — 상승전환 확인 종목</h3>
-<p class="sub">조건: 상승전환 확인 + RSI 72 이하 + 돌파 기준가 대비 +8% 이내(추격 아님) · 손절: 최근 높은 저점</p>
-{rec_tbl(A, "조건을 만족하는 종목 없음")}
-<h3>② 눌림목 매수 — 상승추세 유지 종목</h3>
-<p class="sub">조건: 상승추세 유지 + RSI 40~62 + 50일선 위 0~4% 이내 · 손절: 50일선 -3%</p>
-{rec_tbl(B, "조건을 만족하는 종목 없음")}
-<h3>③ 돌파 대기 — 조건부 매수</h3>
-<p class="sub">조건: 전환 진행·반등 중(또는 50일선 위 회복) + 전환 기준가까지 3% 이내 · 기준가를 거래량 동반 종가 돌파 시 매수 · 손절: 최근 저점</p>
-{rec_tbl(C, "조건을 만족하는 종목 없음")}
-{weak_html}
-{hot_html}
-<p class="note">※ 기술적 지표와 재무 지표(stockanalysis.com, 분기 기준·7일 캐시)로 기계적으로 고른 후보이며 투자 자문이 아닙니다. 최근 실적 발표·뉴스·포트폴리오 비중을 함께 확인하세요.</p>
 """
 
 
-def build(lists, res, log, etf_self=None, market=None):
+def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents_html=""):
     now = dt.datetime.now()
     today = now.strftime("%Y-%m-%d")
     prev_day, prev = prev_snapshot(today)
@@ -613,6 +454,7 @@ tr.hasai td{{border-bottom:0;padding-bottom:4px}}tr.ai td{{white-space:normal;pa
 <h1>상승전환 리포트 · {today}</h1>
 <div class="sub">데이터 기준 {data_date} 종가 · 생성 {now.strftime('%Y-%m-%d %H:%M')} · 비교 대상 {prev_day or '없음(첫 리포트)'} · 대상: {scope}</div>
 {market_section(market)}
+{sentiment_html}
 <div class="grid">{''.join(summary)}</div>
 
 <h2>🟢 상승전환 확인 ({len(up)}종목{f', 신규 {len(new_up)}' if new_up else ''})</h2>
@@ -640,7 +482,8 @@ tr.hasai td{{border-bottom:0;padding-bottom:4px}}tr.ai td{{white-space:normal;pa
 <tr><td>피벗</td><td>좌우 5거래일 기준 최고/최저 종가, 최근 약 9개월 · RSI 14 · MACD 12/26/9 · 돌파 거래량은 직전 50일 평균 대비</td></tr>
 </tbody></table></div>
 {final_html}
-<footer>데이터: Yahoo Finance(가격), State Street(SPY 보유종목), stockanalysis.com(QQQ·KODEX 200 보유종목) · 일봉 종가 기반 기계적 판정이며 투자 자문이 아닙니다.<br>
+{agents_html}
+<footer>데이터: Yahoo Finance·네이버(가격), State Street(SPY 보유종목), stockanalysis.com(보유종목·재무·실적일), 네이버(테마·거래대금·공시), Nasdaq(미국 거래대금), CNN·alternative.me(공포·탐욕 지수), LLM: Claude Code CLI · 일봉 종가 기반 기계적 판정이며 투자 자문이 아닙니다.<br>
 {'<br>'.join(html.escape(x) for x in log)}</footer>
 </main></body></html>"""
     return today, page
@@ -661,7 +504,16 @@ def main():
         except Exception as e:
             log.append(f"{sym} ETF 자체 분석 실패 ({e})")
     market = fetch_market(log)
-    today, page = build(lists, res, log, etf_self, market)
+    # 멀티 agent: 수집 → 선정 → 분석 → 판정 (실패해도 나머지 리포트는 생성)
+    from agents import pipeline, report as agent_report
+    as_of = dt.date.today().isoformat()
+    pipeline.run(as_of, log)
+    try:
+        sentiment_html, agents_html = agent_report.render(as_of, sys.modules[__name__])
+    except Exception as e:
+        log.append(f"agent 섹션 렌더링 실패 ({type(e).__name__}: {e})")
+        sentiment_html, agents_html = "", ""
+    today, page = build(lists, res, log, etf_self, market, sentiment_html, agents_html)
     path = os.path.join(OUT, f"{today}.html")
     with open(path, "w", encoding="utf-8") as f:
         f.write(page)
