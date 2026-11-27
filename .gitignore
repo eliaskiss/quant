@@ -9,6 +9,7 @@ logs/
 *.log
 
 # 캐시 (자동 재생성)
+cache/
 fund_cache.json
 holdings/kr_names.json
 

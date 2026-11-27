@@ -14,7 +14,7 @@
   조정 중       : 종가>MA200 이지만 종가<MA50
   하락추세      : 종가<MA200 & MA50<MA200 (또는 낮은 고점·낮은 저점 지속)
 """
-import json, re, html, sys, urllib.request, datetime as dt
+import json, re, html, sys, urllib.error, urllib.request, datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 
 UA = {"User-Agent": "Mozilla/5.0"}
@@ -101,8 +101,14 @@ def load_lists():
 def fetch(sym):
     p1 = int((dt.datetime.now() - dt.timedelta(days=800)).timestamp())
     p2 = int((dt.datetime.now() + dt.timedelta(days=1)).timestamp())
-    u = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?period1={p1}&period2={p2}&interval=1d"
-    r = json.load(urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=30))["chart"]["result"][0]
+    q = f"/v8/finance/chart/{sym}?period1={p1}&period2={p2}&interval=1d"
+    try:
+        r = json.load(urllib.request.urlopen(urllib.request.Request("https://query1.finance.yahoo.com" + q, headers=UA), timeout=30))
+    except urllib.error.HTTPError as e:
+        if e.code != 429:
+            raise
+        r = json.load(urllib.request.urlopen(urllib.request.Request("https://query2.finance.yahoo.com" + q, headers=UA), timeout=30))
+    r = r["chart"]["result"][0]
     q = r["indicators"]["quote"][0]
     rows = [(dt.date.fromtimestamp(t), c, v or 0) for t, c, v in zip(r["timestamp"], q["close"], q["volume"]) if c]
     EXCH[sym] = r["meta"].get("exchangeName")  # NMS(나스닥), NYQ(NYSE), KSC(KRX) 등
@@ -137,8 +143,9 @@ def rsi(c, n=14):
     return 100 - 100 / (1 + g / l) if l else 100
 
 
-def analyze(sym):
-    rows = fetch(sym)
+def analyze(sym, rows=None):
+    """rows: [(date, close, volume), ...]를 넘기면 조회하지 않고 그 시계열로 판정."""
+    rows = rows if rows is not None else fetch(sym)
     d = [r[0] for r in rows]; c = [r[1] for r in rows]; v = [r[2] for r in rows]
     i = len(c) - 1
     ma20, ma50, ma200 = sma(c, 20, i), sma(c, 50, i), sma(c, 200, i)
