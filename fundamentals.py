@@ -33,8 +33,10 @@ FIELDS = {
 
 
 def _url(sym):
-    if sym.endswith(".KS") or sym.endswith(".KQ"):
+    if sym.endswith(".KS"):
         return f"https://stockanalysis.com/quote/krx/{sym[:6]}/"
+    if sym.endswith(".KQ"):  # 코스닥은 경로가 다르다 (/quote/krx/는 404)
+        return f"https://stockanalysis.com/quote/kosdaq/{sym[:6]}/"
     return f"https://stockanalysis.com/stocks/{sym.lower().replace('-', '.')}/"
 
 
