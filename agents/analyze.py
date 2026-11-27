@@ -438,10 +438,27 @@ def _items_from_select(as_of):
     return items, sel
 
 
-def analyze(as_of=None, syms=None, use_llm=True):
+def latest_collect(as_of):
+    """as_of 당일 수집본, 없으면 그 이전 가장 최근 수집본 (/stock을 수집 전에 실행할 때)."""
+    d = os.path.join(DATA, "collect")
+    try:
+        names = sorted(f for f in os.listdir(d) if f.endswith(".json") and f <= f"{as_of}.json")
+    except OSError:
+        return None
+    if not names:
+        return None
+    with open(os.path.join(d, names[-1]), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def analyze(as_of=None, syms=None, use_llm=True, items=None):
+    """items: [{sym, name, kind}]를 직접 넘기면 그 종목만 분석한다 (/stock)."""
     as_of = as_of or dt.date.today().isoformat()
     log, t0 = [], time.time()
-    if syms:
+    if items:
+        syms = [i["sym"] for i in items]
+        items = [{"origin": ["manual"], **i} for i in items]
+    elif syms:
         items = [{"sym": s, "name": FIXED.get(s), "kind": "etf" if s in FIXED else "stock", "origin": ["manual"]}
                  for s in syms]
     else:
@@ -449,11 +466,7 @@ def analyze(as_of=None, syms=None, use_llm=True):
         items += [{"sym": s, "name": n, "kind": "etf", "origin": ["fixed"]} for n, s in FIXED_ETFS]
     cards = build_cards(items, as_of, log)
     t_code = time.time() - t0
-    sentiment = None
-    cp = os.path.join(DATA, "collect", f"{as_of}.json")
-    if os.path.exists(cp):
-        with open(cp, encoding="utf-8") as f:
-            sentiment = json.load(f).get("sentiment")
+    sentiment = (latest_collect(as_of) or {}).get("sentiment")
     meta, port_summary = run_agents(cards, as_of, sentiment, log, use_llm)
     out = {"as_of": as_of, "generated": dt.datetime.now().isoformat(timespec="seconds"),
            "cards": list(cards.values()), "portfolio_summary": port_summary, "llm": meta, "errors": log,

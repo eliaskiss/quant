@@ -38,7 +38,7 @@ echo "==> 대상: $REMOTE:~/$DIR"
 
 echo "==> 코드 동기화"
 rsync -az --delete-after \
-  --include='/*.py' --include='/run_daily.sh' --include='/CLAUDE.md' \
+  --include='/*.py' --include='/run_daily.sh' --include='/stock.sh' --include='/CLAUDE.md' \
   --include='/collect/' --include='/collect/*.py' --include='/agents/' --include='/agents/*.py' \
   --include='/viewer/' --include='/viewer/*.py' \
   --include='/viewer/docker-compose.yml' --include='/viewer/config/' \

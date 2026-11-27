@@ -208,10 +208,8 @@ def decide(as_of=None, syms=None, use_llm=True):
 
     # 2) 조정자: 서술만
     market = {"fixed_etfs": {i: d["decision"] for i, d in decisions.items() if d["kind"] == "etf"}}
-    cp = os.path.join(DATA, "collect", f"{as_of}.json")
-    if os.path.exists(cp):
-        with open(cp, encoding="utf-8") as f:
-            s = json.load(f).get("sentiment") or {}
+    s = (an.latest_collect(as_of) or {}).get("sentiment")
+    if s:
         market["sentiment"] = {k: v and {"score": v.get("score", v.get("value")), "rating": v.get("rating")}
                                for k, v in s.items()}
     cout, cmeta = (llm.call("decide_coordinator", OPUS, sysm(COORD_ROLE), COORD_SCHEMA,

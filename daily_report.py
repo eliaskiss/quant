@@ -181,6 +181,33 @@ def yn(b):
     return '<span class="y">●</span>' if b else '<span class="n">○</span>'
 
 
+# 리포트 공용 스타일 (매일 리포트와 /stock 단일 종목 페이지가 같이 쓴다)
+CSS = """:root{--bg:#f7f7f5;--fg:#1d1d1f;--sub:#6b6b70;--card:#fff;--line:#e4e4e0;
+--rise:#d62f3a;--fall:#1f5fd1;--up:#0a8f5a;--trend:#2f7d4f;--turn:#c98a00;--turn2:#d4a64a;--warn:#c4682b;--down:#c0392b;--muted:#9a9a9a}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141416;--fg:#ececee;--sub:#9a9aa2;--card:#1e1e22;--line:#2e2e34;
+--rise:#ff6b6b;--fall:#5b9cff;--up:#3fcf8e;--trend:#5fb37f;--turn:#e5b23a;--turn2:#d9b86a;--warn:#e08a52;--down:#ef6a5a;--muted:#77777d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:24px 16px 48px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:32px 0 10px}h3{font-size:15px;margin:20px 0 4px}
+.sub{color:var(--sub);font-size:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}.ct{display:flex;justify-content:space-between;align-items:baseline}
+.kpi{display:flex;gap:24px;margin:10px 0}.kpi b{font-size:20px;display:block}.lbl{font-size:12px;color:var(--sub)}
+.bar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line)}.legend{font-size:11.5px;color:var(--sub);margin-top:8px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:4px}
+.tw{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}table{border-collapse:collapse;width:100%;min-width:980px}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}th{font-size:12px;color:var(--sub);font-weight:600}
+tr:last-child td{border-bottom:0}.num{text-align:right;font-variant-numeric:tabular-nums}.c{text-align:center}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;color:var(--c);border:1px solid var(--c)}
+.y{color:var(--up)}.n{color:var(--muted)}.new{background:var(--up);color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;vertical-align:middle}
+.empty,.note{color:var(--sub)}details{margin:10px 0}summary{cursor:pointer;font-weight:600;padding:6px 0}
+.crit td{white-space:normal}td a{color:inherit;text-decoration:none;border-bottom:1px dotted var(--sub)}td a:hover{color:var(--up);border-bottom-color:var(--up)}footer{margin-top:36px;color:var(--sub);font-size:12px}
+.mkgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:16px}
+.mk{padding:12px}.mk svg{display:block;margin:6px 0 4px}.mkp{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:4px}
+tr.hasai td{border-bottom:0;padding-bottom:4px}tr.ai td{white-space:normal;padding-top:0;font-size:12.5px;line-height:1.6;border-bottom:3px double var(--c)}tr.ai:last-child td{border-bottom:0}
+.ailbl{font-size:11px;color:var(--sub);margin-right:6px}.aiev{color:var(--sub);white-space:nowrap}
+.aiflags{margin-top:3px}.aiflag{display:inline-block;font-size:11px;color:var(--sub);border:1px solid var(--line);border-radius:4px;padding:0 6px;margin:0 4px 2px 0}
+"""
+
+
 TV_CHART = "https://kr.tradingview.com/chart/dt1Wuwdx/?symbol="
 # Yahoo exchangeName -> TradingView 거래소 접두어
 TV_EXCH = {"NMS": "NASDAQ", "NGM": "NASDAQ", "NCM": "NASDAQ", "NAS": "NASDAQ", "NasdaqGS": "NASDAQ",
@@ -427,29 +454,7 @@ def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>상승전환 리포트 {today}</title>
 <style>
-:root{{--bg:#f7f7f5;--fg:#1d1d1f;--sub:#6b6b70;--card:#fff;--line:#e4e4e0;
---rise:#d62f3a;--fall:#1f5fd1;--up:#0a8f5a;--trend:#2f7d4f;--turn:#c98a00;--turn2:#d4a64a;--warn:#c4682b;--down:#c0392b;--muted:#9a9a9a}}
-@media (prefers-color-scheme:dark){{:root:not([data-theme=light]){{--bg:#141416;--fg:#ececee;--sub:#9a9aa2;--card:#1e1e22;--line:#2e2e34;
---rise:#ff6b6b;--fall:#5b9cff;--up:#3fcf8e;--trend:#5fb37f;--turn:#e5b23a;--turn2:#d9b86a;--warn:#e08a52;--down:#ef6a5a;--muted:#77777d}}}}
-*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 -apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif}}
-main{{max-width:1180px;margin:0 auto;padding:24px 16px 48px}}h1{{font-size:22px;margin:0 0 4px}}h2{{font-size:17px;margin:32px 0 10px}}h3{{font-size:15px;margin:20px 0 4px}}
-.sub{{color:var(--sub);font-size:12px}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:16px}}
-.card{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}}.ct{{display:flex;justify-content:space-between;align-items:baseline}}
-.kpi{{display:flex;gap:24px;margin:10px 0}}.kpi b{{font-size:20px;display:block}}.lbl{{font-size:12px;color:var(--sub)}}
-.bar{{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line)}}.legend{{font-size:11.5px;color:var(--sub);margin-top:8px}}
-.dot{{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:4px}}
-.tw{{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--card)}}table{{border-collapse:collapse;width:100%;min-width:980px}}
-th,td{{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}}th{{font-size:12px;color:var(--sub);font-weight:600}}
-tr:last-child td{{border-bottom:0}}.num{{text-align:right;font-variant-numeric:tabular-nums}}.c{{text-align:center}}
-.badge{{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;color:var(--c);border:1px solid var(--c)}}
-.y{{color:var(--up)}}.n{{color:var(--muted)}}.new{{background:var(--up);color:#fff;font-size:10px;padding:1px 5px;border-radius:4px;vertical-align:middle}}
-.empty,.note{{color:var(--sub)}}details{{margin:10px 0}}summary{{cursor:pointer;font-weight:600;padding:6px 0}}
-.crit td{{white-space:normal}}td a{{color:inherit;text-decoration:none;border-bottom:1px dotted var(--sub)}}td a:hover{{color:var(--up);border-bottom-color:var(--up)}}footer{{margin-top:36px;color:var(--sub);font-size:12px}}
-.mkgrid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-top:16px}}
-.mk{{padding:12px}}.mk svg{{display:block;margin:6px 0 4px}}.mkp{{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:4px}}
-tr.hasai td{{border-bottom:0;padding-bottom:4px}}tr.ai td{{white-space:normal;padding-top:0;font-size:12.5px;line-height:1.6;border-bottom:3px double var(--c)}}tr.ai:last-child td{{border-bottom:0}}
-.ailbl{{font-size:11px;color:var(--sub);margin-right:6px}}.aiev{{color:var(--sub);white-space:nowrap}}
-.aiflags{{margin-top:3px}}.aiflag{{display:inline-block;font-size:11px;color:var(--sub);border:1px solid var(--line);border-radius:4px;padding:0 6px;margin:0 4px 2px 0}}
+{CSS}
 </style></head><body><main>
 <h1>상승전환 리포트 · {today}</h1>
 <div class="sub">데이터 기준 {data_date} 종가 · 생성 {now.strftime('%Y-%m-%d %H:%M')} · 비교 대상 {prev_day or '없음(첫 리포트)'} · 대상: {scope}</div>

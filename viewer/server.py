@@ -1,6 +1,7 @@
 """상승전환 리포트 뷰어 (로그인 필요).
 
 - 리포트 폴더(REPORT_DIR)의 YYYY-MM-DD.html 을 날짜별로 골라 볼 수 있습니다.
+- /stock 단일 종목 리포트(REPORT_DIR/stock/{심볼}_{날짜}.html)는 '종목 리포트' 목록에서 고릅니다.
 - 로그인 정보는 USERS_FILE(JSON)에서 읽습니다. 파일이 바뀌면 다음 로그인 때 다시 읽습니다.
   형식: {"users": {"아이디": "pbkdf2_sha256$반복수$salt(hex)$hash(hex)"}}
   비밀번호 해시는 `python3 passwd.py 아이디`로 만듭니다.
@@ -28,6 +29,8 @@ SESSION_TTL = int(os.environ.get("SESSION_TTL_HOURS", "12")) * 3600
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"
 COOKIE = "qv_session"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+STOCK_RE = re.compile(r"^[A-Za-z0-9-]{1,24}_\d{4}-\d{2}-\d{2}$")
+TITLE_RE = re.compile(rb"<title>(.{1,120}?)</title>", re.S)
 
 # 로그인 실패 제한: IP별 10분에 10회
 FAIL_WINDOW, FAIL_MAX = 600, 10
@@ -91,6 +94,28 @@ def report_dates():
     return sorted((n for n in names if DATE_RE.match(n)), reverse=True)
 
 
+def stock_pages():
+    """[(이름, 표시명)] 최신 날짜 순. 표시명은 페이지 <title>에서 읽는다."""
+    out = []
+    try:
+        files = list((REPORT_DIR / "stock").glob("*.html"))
+    except OSError:
+        return []
+    for p in files:
+        if not STOCK_RE.match(p.stem):
+            continue
+        label = p.stem
+        try:
+            with open(p, "rb") as f:
+                m = TITLE_RE.search(f.read(4096))
+            if m:
+                label = html.unescape(m.group(1).decode("utf-8", "replace")).replace(" 종목 분석 ", " · ")
+        except OSError:
+            pass
+        out.append((p.stem, label))
+    return sorted(out, key=lambda x: (x[0].rsplit("_", 1)[1], x[1]), reverse=True)
+
+
 PAGE_CSS = """
 :root{--bg:#f6f7f9;--fg:#1d2330;--muted:#6b7280;--card:#fff;--line:#e3e6eb;--accent:#2563eb;--err:#dc2626}
 @media (prefers-color-scheme:dark){:root{--bg:#14171c;--fg:#e6e8eb;--muted:#9aa3ae;--card:#1d2128;--line:#2c323b;--accent:#60a5fa;--err:#f87171}}
@@ -128,9 +153,10 @@ iframe{{flex:1;width:100%;border:0;background:#fff}}
 .empty{{padding:40px 16px;color:var(--muted)}}</style></head><body>
 <header><h1>상승전환 리포트</h1>
 <a class="btn" href="{prev_href}" aria-disabled="{prev_dis}" title="이전 날짜">◀</a>
-<select aria-label="리포트 날짜" onchange="location.href='/?d='+this.value">{options}</select>
+<select aria-label="리포트 날짜" onchange="if(this.value)location.href='/?d='+this.value">{options}</select>
 <a class="btn" href="{next_href}" aria-disabled="{next_dis}" title="다음 날짜">▶</a>
-<a class="btn" href="/r/{date}.html" target="_blank" rel="noopener">새 탭</a>
+<a class="btn" href="{open_href}" target="_blank" rel="noopener">새 탭</a>
+<select aria-label="종목 리포트" onchange="if(this.value)location.href='/?s='+this.value">{stock_options}</select>
 <span class="sp"></span><span class="who">{user} · 총 {count}개</span>
 <form method="post" action="/logout" style="margin:0"><button class="btn" type="submit">로그아웃</button></form>
 </header>{body}</body></html>"""
@@ -220,10 +246,14 @@ class Handler(BaseHTTPRequestHandler):
         if not user:
             return self.redirect("/login?next=" + quote(self.path, safe=""))
         if url.path == "/":
-            return self.index(user, parse_qs(url.query).get("d", [None])[0])
+            q = parse_qs(url.query)
+            return self.index(user, q.get("d", [None])[0], q.get("s", [None])[0])
         m = re.fullmatch(r"/r/(\d{4}-\d{2}-\d{2})\.html", url.path)
         if m:
             return self.report(m.group(1))
+        m = re.fullmatch(r"/s/([A-Za-z0-9-]{1,24}_\d{4}-\d{2}-\d{2})\.html", url.path)
+        if m:
+            return self.report(m.group(1), stock=True)
         self.send(404, "Not found", "text/plain; charset=utf-8")
 
     def do_POST(self):
@@ -275,29 +305,40 @@ class Handler(BaseHTTPRequestHandler):
                 _sessions.pop(c[COOKIE].value, None)
         self.redirect("/login", {"Set-Cookie": self.cookie_header("", 0)})
 
-    def index(self, user, date):
+    def index(self, user, date, stock=None):
         dates = report_dates()
-        if not dates:
+        stocks = stock_pages()
+        if stock not in {n for n, _ in stocks}:
+            stock = None
+        stock_options = ('<option value="">종목 리포트 ({})</option>'.format(len(stocks)) + "".join(
+            f'<option value="{n}"{" selected" if n == stock else ""}>{html.escape(lb)}</option>' for n, lb in stocks))
+        if not dates and not stock:
             body = '<div class="empty">아직 생성된 리포트가 없습니다.</div>'
             return self.send(200, INDEX_HTML.format(
                 css=PAGE_CSS, date="", prev_href="#", prev_dis="true", next_href="#", next_dis="true",
-                options="", user=html.escape(user), count=0, body=body))
+                options="", user=html.escape(user), count=0, body=body, open_href="#", stock_options=stock_options))
         if date not in dates:
-            date = dates[0]
-        i = dates.index(date)
+            date = dates[0] if dates else ""
+        i = dates.index(date) if date in dates else 0
         older = dates[i + 1] if i + 1 < len(dates) else None
         newer = dates[i - 1] if i > 0 else None
         options = "".join(
-            f'<option value="{d}"{" selected" if d == date else ""}>{d}{" (최신)" if j == 0 else ""}</option>'
+            f'<option value="{d}"{" selected" if d == date and not stock else ""}>{d}{" (최신)" if j == 0 else ""}</option>'
             for j, d in enumerate(dates))
-        body = f'<iframe src="/r/{date}.html" title="리포트 {date}"></iframe>'
+        if stock:
+            options = '<option value="" selected>날짜별 리포트</option>' + options
+            src, title = f"/s/{stock}.html", f"종목 리포트 {stock}"
+        else:
+            src, title = f"/r/{date}.html", f"리포트 {date}"
+        body = f'<iframe src="{src}" title="{html.escape(title)}"></iframe>'
         self.send(200, INDEX_HTML.format(
-            css=PAGE_CSS, date=date, options=options, user=html.escape(user), count=len(dates), body=body,
+            css=PAGE_CSS, date=html.escape(stock or date), options=options, user=html.escape(user), count=len(dates),
+            body=body, open_href=src, stock_options=stock_options,
             prev_href=f"/?d={older}" if older else "#", prev_dis="false" if older else "true",
             next_href=f"/?d={newer}" if newer else "#", next_dis="false" if newer else "true"))
 
-    def report(self, date):
-        p = REPORT_DIR / f"{date}.html"
+    def report(self, name, stock=False):
+        p = (REPORT_DIR / "stock" / f"{name}.html") if stock else (REPORT_DIR / f"{name}.html")
         try:
             data = p.read_bytes()
         except OSError:

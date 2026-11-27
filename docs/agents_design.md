@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 |---|---|
 | 작성일 | 2026-11-27 |
-| 상태 | 설계 확정. 0~5단계 완료 (2026-11-27, 서버 배포 전) |
+| 상태 | 설계 확정. 0~6단계 완료 (2026-11-27) |
 | 범위 | `quant` 프로젝트의 매일 리포트와 `/stock` 단일 종목 리포트. `~/source/my_agents`와는 관계없는 별도 시스템 |
 
 > 투자 자문이 아니라 분석 시스템 설계 문서입니다.
@@ -261,5 +261,5 @@ ETF에는 기술·뉴스(매크로)·포트폴리오·리스크·조정자 agent
 | 3 ✅ | 분석 agent (기술, 재무, 뉴스, 포트폴리오) | `python3 -m agents.analyze [SYM ...]` → `daily_report/data/analyze/YYYY-MM-DD.json` |
 | 4 ✅ | 리스크·조정자, 판정 규칙 | `python3 -m agents.decide [SYM ...]` → `daily_report/data/decide/YYYY-MM-DD.json` |
 | 5 ✅ | 매일 리포트 통합, 기존 추천과 `ai_review.py` 대체 | `daily_report.py` → `agents/pipeline.py`(수집→선정→분석→판정) + `agents/report.py`(시장 심리 카드, 멀티 agent 섹션). 로컬 전체 실행 약 4분 |
-| 6 | `/stock` 슬래시 명령과 단일 종목 리포트 (`daily_report/stock/종목_날짜.html`) | `/stock 삼성전자` 실행 |
+| 6 ✅ | `/stock` 슬래시 명령과 단일 종목 리포트 (`daily_report/stock/종목_날짜.html`) | `agents/stock.py`(종목 검색·실행), `stock.sh`(서버 실행), `.claude/commands/stock.md`, 뷰어 '종목 리포트' 목록 |
 | 7 | 웹 입력창: 뷰어가 요청 파일을 남기고 호스트 worker가 처리, 진행 상태 표시 | 웹 요청 후 결과 페이지 확인 |

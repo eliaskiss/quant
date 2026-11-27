@@ -329,3 +329,184 @@ def agents_section(as_of, dr):
 def render(as_of, dr):
     col = _load("collect", as_of)
     return sentiment_section(col, dr), agents_section(as_of, dr)
+
+
+# ---------- /stock 단일 종목 페이지 ----------
+
+def _kv_table(rows):
+    """2열 표 (항목 | 내용)."""
+    body = "".join(f"<tr><td><b>{E(k)}</b></td><td>{v}</td></tr>" for k, v in rows if v not in (None, ""))
+    return f"<div class=tw><table class=crit><tbody>{body}</tbody></table></div>"
+
+
+def _fmt(x, suf="", d=2):
+    return "-" if x is None else f"{x:,.{d}f}{suf}"
+
+
+def _verdict_badge(a):
+    if not a:
+        return _badge("N/A", "--muted")
+    text, color = VERDICT.get(a.get("verdict"), ("-", "--muted"))
+    adj = (f" <span class=sub>({VERDICT[a['adjusted_from']][0]}→조정: {E(a.get('adjust_reason', ''))})</span>"
+           if a.get("adjusted_from") else "")
+    return _badge(text, color) + adj
+
+
+def _list(xs):
+    return "<br>".join(E(x) for x in xs or []) or "-"
+
+
+def _tech_detail(c, dr):
+    t, tr, a = c["id"], c["trend"], c["analysis"].get("technical") or {}
+    lv = c["levels"]
+    lvl = " / ".join(f"{E(SCENARIO[k])}: 진입 {dr.fmt_px(t, v.get('entry'))} · 손절 {dr.fmt_px(t, v.get('stop'))}"
+                     for k, v in lv.items() if k in SCENARIO)
+    return _kv_table([
+        ("판정", _verdict_badge(a) + f" <span class=sub>코드 기본 판정 {VERDICT[c['base']['technical']][0]}</span>"),
+        ("추세 상태", dr.badge(tr["state"])),
+        ("전환 기준가", f"{dr.fmt_px(t, tr['conf'])} (종가 기준 {_pct(tr['gap_from_conf'])})"),
+        ("최근 피벗 저점", dr.fmt_px(t, tr["last_low"])),
+        ("이동평균", f"50일 {dr.fmt_px(t, tr['ma50'])} (종가 {_pct(tr['above_ma50_pct'])}) · 200일 {dr.fmt_px(t, tr['ma200'])}"),
+        ("모멘텀", f"RSI {_fmt(tr['rsi'], d=1)} · MACD 상승 {'예' if tr['macd_up'] else '아니오'} · 높은 저점 {'예' if tr['higher_low'] else '아니오'}"
+                 f" · 고점 돌파 {'예' if tr['breakout'] else '아니오'}"),
+        ("52주 고점 대비", _pct(tr["dist_52w_high"])),
+        ("거래대금", f"20일 평균의 {_fmt(c['volume']['ratio_20d'])}배"),
+        ("진입·손절 시나리오", lvl + f"<div class=sub>선택: {E(SCENARIO.get(a.get('scenario'), '-'))}</div>"),
+        ("무효화 조건", E(a.get("invalidation", ""))),
+        ("근거 (LLM)", _list(a.get("reasons"))),
+    ])
+
+
+def _fund_detail(c):
+    f, a = c.get("fund") or {}, c["analysis"].get("fundamental") or {}
+    med = f.get("sector_median") or {}
+    names = [("pe", "PER", ""), ("fpe", "선행 PER", ""), ("pb", "PBR", ""), ("peg", "PEG", ""), ("roe", "ROE", "%"),
+             ("opm", "영업이익률", "%"), ("fcfm", "FCF 마진", "%"), ("de", "부채비율", "배"),
+             ("growth", "3년 매출성장 전망", "%"), ("dy", "배당수익률", "%")]
+    rows = "".join(f"<tr><td>{n}</td><td class=num>{_fmt(f.get(k), u)}</td><td class=num>{_fmt(med.get(k), u)}</td></tr>"
+                   for k, n, u in names)
+    axes = " ".join(f"{k}{'✓' if v else '✗' if v is False else '–'}" for k, v in (f.get("axes") or {}).items())
+    head = _kv_table([
+        ("판정", _verdict_badge(a) + f" <span class=sub>코드 기본 판정 {VERDICT[c['base']['fundamental']][0]}</span>"),
+        ("재무 등급", f"{_badge(f.get('grade', 'N/A'), '--trend')} <span class=sub>{E(axes)}"
+                    f"{' · 금융업 기준' if f.get('financial') else ''}</span>"),
+        ("섹터", f"{E(f.get('sector') or '-')} <span class=sub>(비교 표본 {f.get('sector_n', 0)}개, 3개 미만이면 비교 생략)</span>"),
+        ("밸류에이션", E(a.get("valuation", "-"))),
+        ("강점", _list(a.get("strengths"))), ("약점", _list(a.get("weaknesses"))),
+    ])
+    return head + ("<div class=tw style='margin-top:8px'><table><thead><tr><th>지표</th><th>값</th><th>섹터 중앙값</th></tr></thead>"
+                   f"<tbody>{rows}</tbody></table></div>")
+
+
+def _news_detail(c):
+    a, ev = c["analysis"].get("news") or {}, c.get("events") or {}
+    rows = "".join(f"<tr><td>{E(e['date'])}</td><td>{E(e['type'])}</td><td style='white-space:normal'>{_link(e['url'], e['title'])}</td>"
+                   f"<td>{E(e['impact'])}</td></tr>" for e in a.get("events") or [])
+    disc = "".join(f"<tr><td>{E(x['date'])}</td><td style='white-space:normal'>{E(x['title'])}</td></tr>"
+                   for x in ev.get("disclosures") or [])
+    out = _kv_table([
+        ("판정", _verdict_badge(a)),
+        ("실적 발표일", f"{E(ev.get('earnings') or '-')}" + (f" <span class=sub>({ev['earnings_in_days']:+d}일)</span>"
+                                                          if ev.get("earnings_in_days") is not None else "")),
+        ("배당락일", E(ev.get("ex_dividend") or "-")),
+        ("핵심 위험", E(a.get("key_risk") or "-")),
+        ("근거 (LLM)", _list(a.get("reasons"))),
+    ])
+    if rows:
+        out += ("<div class=tw style='margin-top:8px'><table><thead><tr><th>날짜</th><th>유형</th><th>뉴스·공시 (출처 확인)</th>"
+                f"<th>영향</th></tr></thead><tbody>{rows}</tbody></table></div>")
+    if disc:
+        out += ("<div class=tw style='margin-top:8px'><table><thead><tr><th>날짜</th><th>최근 14일 공시 (네이버, 코드 수집)</th></tr></thead>"
+                f"<tbody>{disc}</tbody></table></div>")
+    return out
+
+
+def _port_detail(c):
+    a, e = c["analysis"].get("portfolio") or {}, c["etf"]
+    from collect.config import FIXED_ETFS
+    rows = "".join(f"<tr><td>{E(n)}</td><td class=num>{_fmt(e['overlap'].get(s), '%')}</td>"
+                   f"<td class=num>{_fmt(e['corr_60d'].get(s))}</td></tr>" for n, s in FIXED_ETFS if s != c["id"])
+    head = _kv_table([
+        ("판정 (표시만)", _badge(*VERDICT.get(a.get("verdict"), ("-", "--muted"))) if a.get("verdict") else
+         (_badge(a["stance"], DECISION_COLOR.get(a["stance"], "--muted")) if a.get("stance") else "-")),
+        ("분산 효과", E(a.get("diversification", "-"))), ("겹침", E(a.get("overlap_note", "-"))),
+        ("근거 (LLM)", _list(a.get("reasons"))),
+    ])
+    return head + ("<div class=tw style='margin-top:8px'><table><thead><tr><th>고정 ETF</th><th>ETF 내 비중</th>"
+                   f"<th>60일 수익률 상관</th></tr></thead><tbody>{rows}</tbody></table></div>")
+
+
+def _risk_detail(d):
+    r = d.get("risk") or {}
+    return _kv_table([
+        ("판정", _badge(*VERDICT.get(r.get("verdict"), ("-", "--muted")))),
+        ("해당 조건", E(", ".join(RISK_KO.get(x, x) for x in r.get("triggers", [])) or "R1~R4 해당 없음")),
+        ("R3·R4 근거", E(r.get("r34_reason") or "")),
+        ("반론", _list(r.get("counterpoints"))),
+        ("무효화 조건", E(r.get("invalidation", ""))),
+        ("최악의 시나리오", E(r.get("worst_case", ""))),
+    ])
+
+
+def stock_page(as_of, A, D, log, dr):
+    from collect import prices
+    c, d = A["cards"][0], D["decisions"][0]
+    cards = {c["id"]: c}
+    t = c["id"]
+    # 가격 카드: 최근 약 1개월
+    try:
+        rows, _ = prices.history(t)
+        series = [(r[0].isoformat(), r[1]) for r in rows[-23:]]
+    except Exception:
+        series = []
+    price_card = ""
+    if len(series) >= 2:
+        (d0, p0), (d1, p1) = series[-2], series[-1]
+        chg = (p1 / p0 - 1) * 100
+        col = "--rise" if chg > 0 else "--fall" if chg < 0 else "--muted"
+        price_card = (f"<div class='card mk'><div class=ct><b>종가</b><span class=sub>{d1[5:]}</span></div>"
+                      f"<div class=mkp>{dr.fmt_px(t, p1)}</div><div style='color:var({col})'>{chg:+.2f}% (전일 {dr.fmt_px(t, p0)})</div>"
+                      f"{dr._spark([v for _, v in series])}<div class=sub>1개월 {(p1 / series[0][1] - 1) * 100:+.1f}%</div></div>")
+    co = d.get("coordinator") or {}
+    dec_card = (f"<div class=card><div class=ct><b>최종 판정</b><span class=sub>코드 규칙</span></div>"
+                f"<div style='margin:8px 0;font-size:20px'>{_badge(d['decision'], DECISION_COLOR[d['decision']])}</div>"
+                f"<div class=sub>{E(', '.join(d['rule_reasons']))}</div>"
+                f"<div style='margin-top:8px'>{E(co.get('summary', ''))}</div>"
+                + ("<div class=aiflags style='margin-top:6px'>" + "".join(f"<span class=aiflag>확인: {E(x)}</span>" for x in co.get("checkpoints", [])) + "</div>"
+                   if co.get("checkpoints") else "") + "</div>")
+    table = (_etf_table([d], cards, dr) if c["kind"] == "etf"
+             else _stock_table(_stock_rows([d], cards, dr), "분석 결과 없음"))
+    models = sorted({m for x in list(A.get("llm", {}).values()) + list(D.get("llm", {}).values()) if x
+                     for m in x.get("models", [])})
+    col = analyze_latest(as_of)
+    sections = [("📈 기술", _tech_detail(c, dr))]
+    if c["kind"] == "stock":
+        sections.append(("💵 재무", _fund_detail(c)))
+    sections += [("📰 뉴스·이벤트", _news_detail(c)), ("🧺 포트폴리오 (고정 ETF 5종 기준)", _port_detail(c)),
+                 ("🛡️ 리스크·검증", _risk_detail(d))]
+    body = "".join(f"<h2>{h}</h2>{x}" for h, x in sections)
+    return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{E(c['name'])} 종목 분석 {as_of}</title>
+<style>
+{dr.CSS}
+h1 a{{color:inherit;text-decoration:none}}.top{{display:grid;grid-template-columns:minmax(200px,260px) 1fr;gap:12px;margin-top:16px}}@media(max-width:700px){{.top{{grid-template-columns:1fr}}}}
+</style></head><body><main>
+<h1>{dr.name_link(t, c['name'], c.get('exch'))} 종목 분석 · {as_of}</h1>
+<div class="sub">{E(t)} · {'ETF' if c['kind'] == 'etf' else '주식'} · 데이터 기준 {E(c['price']['date'])} 종가 · 생성 {E(D['generated'][:16].replace('T', ' '))} · {E(', '.join(models) or 'LLM 없음')}</div>
+<div class="top">{price_card}{dec_card}</div>
+<h2>agent별 판정</h2>
+{table}
+{body}
+<h2>시장 심리</h2>
+{sentiment_section(col, dr)}
+<h2>판정 기준</h2>
+{CRITERIA}
+<footer>/stock 단일 종목 분석 · 숫자는 코드가 계산하고 LLM은 해석만 합니다 · 규칙과 LLM 해석으로 기계적으로 만든 분석이며 투자 자문이 아닙니다.<br>
+{'<br>'.join(E(x) for x in log if '토큰' not in x)}</footer>
+</main></body></html>"""
+
+
+def analyze_latest(as_of):
+    from . import analyze
+    return analyze.latest_collect(as_of)

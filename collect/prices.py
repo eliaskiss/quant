@@ -55,7 +55,9 @@ def _yahoo(sym, days):
             for t, c, v in zip(r["timestamp"], qt["close"], qt["volume"]) if c]
     if not rows:
         raise ValueError("yahoo: no rows")
-    return rows, {"exch": r["meta"].get("exchangeName"), "currency": r["meta"].get("currency")}
+    m = r["meta"]
+    return rows, {"exch": m.get("exchangeName"), "currency": m.get("currency"), "type": m.get("instrumentType"),
+                  "name": m.get("longName") or m.get("shortName")}
 
 
 def _path(sym):
