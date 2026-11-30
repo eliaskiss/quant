@@ -39,7 +39,7 @@ ETF·주식 투자 분석 작업 폴더입니다. 2026-11-12 Claude Code 세션�
 | 수동 실행 | `./run_daily.sh` 또는 `python3 daily_report.py` |
 | 분석 대상 수 | `turn.py`의 `LIMITS = {"SPY": 30, "QQQ": 30, "KODEX200": 50}`. 소스가 부족하면 받을 수 있는 만큼만 분석하고, 리포트 상단에 "(요청 N개, 소스 한계)"로 표시합니다. |
 | 전체 목록 CSV | `holdings/qqq_full.csv`, `holdings/k200_full.csv`가 있으면 stockanalysis보다 우선 사용합니다. 형식은 헤더 1줄 + `ticker,name,weight(%)`이고, 한국 종목은 6자리 코드입니다. `daily_report.py`가 매일 자동으로 다시 만들며(`build_k200_csv`, `build_qqq_csv`), 갱신에 실패하면 기존 파일을 유지합니다. 수동으로 넣은 파일은 다음 실행에서 덮어써집니다. |
-| 종목 링크 | 종목명을 누르면 TradingView 차트(`https://kr.tradingview.com/chart/dt1Wuwdx/?symbol=`)가 새 탭으로 열립니다. 한국 종목은 `KRX:005930` 형식이고, 미국 종목은 Yahoo `exchangeName`을 TradingView 거래소로 바꿉니다(`daily_report.py`의 `TV_EXCH`: NMS → NASDAQ, NYQ → NYSE, PCX → AMEX). `BRK-B`는 `NYSE:BRK.B`로 바꿉니다. |
+| 종목 링크 | 종목명 오른쪽에 국기(한국 `.KS`·`.KQ`는 태극기, 그 외는 성조기, `daily_report.py`의 `flag`, CSS 데이터 URI SVG)를 표시합니다. 종목명을 누르면 TradingView 차트(`https://kr.tradingview.com/chart/dt1Wuwdx/?symbol=`)가 새 탭으로 열립니다. 한국 종목은 `KRX:005930` 형식이고, 미국 종목은 Yahoo `exchangeName`을 TradingView 거래소로 바꿉니다(`daily_report.py`의 `TV_EXCH`: NMS → NASDAQ, NYQ → NYSE, PCX → AMEX). `BRK-B`는 `NYSE:BRK.B`로 바꿉니다. |
 | 종목 한글명 | `daily_report.py`의 `KR_NAMES`를 먼저 보고, 없으면 네이버 `m.stock.naver.com/api/stock/{code}/basic`에서 받아 `holdings/kr_names.json`에 캐시합니다. |
 
 ## 데이터 소스

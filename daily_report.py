@@ -222,9 +222,41 @@ def tv_url(t, exch=None):
     return TV_CHART + urllib.parse.quote(sym, safe="")
 
 
+def _flag_svgs():
+    """국기 SVG (윈도 크롬은 국기 이모지를 글자로 보여 주므로 이미지로 그린다)."""
+    h = 20 / 13
+    red = "".join(f"M0 {i * h:.2f}h30v{h:.2f}H0z" for i in range(0, 13, 2))
+    us = (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 20'><rect width='30' height='20' fill='#fff'/>"
+          f"<path d='{red}' fill='#b22234'/><rect width='12' height='{7 * h:.2f}' fill='#3c3b6e'/></svg>")
+    bars = ""
+    for cx, cy, ang in ((5.2, 4.2, 34), (24.8, 15.8, 34), (24.8, 4.2, -34), (5.2, 15.8, -34)):
+        bars += f"<g transform='translate({cx} {cy}) rotate({ang})'>" + "".join(
+            f"<rect x='{dx:.1f}' y='-1.9' width='0.8' height='3.8'/>" for dx in (-1.4, -0.4, 0.6)) + "</g>"
+    kr = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 20'>"
+          "<rect x='.5' y='.5' width='29' height='19' fill='#fff' stroke='#ccc'/>"
+          "<g transform='rotate(34 15 10)'><circle cx='15' cy='10' r='5' fill='#0047a0'/>"
+          "<path d='M10 10a5 5 0 0 1 10 0a2.5 2.5 0 0 1-5 0a2.5 2.5 0 0 0-5 0z' fill='#cd2e3a'/></g>"
+          f"<g fill='#000'>{bars}</g></svg>")
+    q = lambda x: "url(\"data:image/svg+xml," + urllib.parse.quote(x, safe="/:=' ") + "\")"
+    return (".flag{display:inline-block;width:15px;height:10px;margin-left:5px;vertical-align:-1px;"
+            "background-size:cover;border-radius:1px;box-shadow:0 0 0 .5px rgba(0,0,0,.15)}"
+            f".flag.kr{{background-image:{q(kr)}}}.flag.us{{background-image:{q(us)}}}\n")
+
+
+CSS += _flag_svgs()
+
+
+def is_kr(t):
+    return t.endswith((".KS", ".KQ"))
+
+
+def flag(t):
+    return "<span class='flag kr' title='한국'></span>" if is_kr(t) else "<span class='flag us' title='미국'></span>"
+
+
 def name_link(t, name, exch=None):
     return (f'<a href="{html.escape(tv_url(t, exch))}" target="_blank" rel="noopener">'
-            f"<b>{html.escape(name_of(t, name))}</b></a>")
+            f"<b>{html.escape(name_of(t, name))}</b></a>{flag(t)}")
 
 
 def row(t, name, etfs, a, new=False):
