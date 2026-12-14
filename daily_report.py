@@ -44,6 +44,20 @@ STATE_COLOR = {"상승전환 확인": "--up", "전환 진행": "--turn", "바닥
                "상승추세 유지": "--trend", "조정 중": "--warn", "하락추세": "--down", "판정 불가": "--muted"}
 
 
+_shown = 0  # step()이 이미 출력한 log 항목 수
+
+
+def step(msg=None, log=None):
+    """진행 상황을 즉시 출력. log에 새로 쌓인 항목을 먼저 출력하고 msg(다음 단계)를 출력."""
+    global _shown
+    if log is not None:
+        for x in log[_shown:]:
+            print(f"    - {x}", flush=True)
+        _shown = len(log)
+    if msg:
+        print(f"[{dt.datetime.now():%T}] {msg}", flush=True)
+
+
 def refresh_holdings(log):
     for fn, url in SOURCES.items():
         dst = os.path.join(HOLD, fn)
@@ -528,19 +542,37 @@ def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents
 
 def main():
     os.makedirs(DATA, exist_ok=True)
+    os.makedirs(HOLD, exist_ok=True)  # git 제외 폴더라 새로 clone하면 없음
     log = []
+    print(f"===== 상승전환 리포트 생성 시작 {dt.datetime.now().astimezone():%F %T %Z} =====", flush=True)
+    step("1/7 보유종목 파일 갱신 (SPY xlsx, QQQ·KODEX 200 html)")
     refresh_holdings(log)
+    step("2/7 전체 구성종목 CSV 갱신 (KODEX 200, QQQ)", log)
     build_k200_csv(log)
     build_qqq_csv(log)
-    lists, res = turn.run_all()
+
+    step("3/7 추세 판정 (turn.run_all)", log)
+    marks = set()
+
+    def progress(i, n, sym):
+        q = i * 4 // n  # 25% 단위로 출력
+        if q and q not in marks:
+            marks.add(q)
+            print(f"    - {i}/{n} 종목 완료", flush=True)
+
+    lists, res = turn.run_all(progress)
     load_kr_names(res.keys(), log)
+    step("4/7 ETF 자체 추세 판정 (SPY, QQQ, KODEX 200)", log)
     etf_self = {}
     for etf, sym in ETF_SYMBOL.items():
         try:
             etf_self[etf] = turn.analyze(sym)
+            print(f"    - {etf}: {etf_self[etf].get('state', '?')}", flush=True)
         except Exception as e:
             log.append(f"{sym} ETF 자체 분석 실패 ({e})")
+    step("5/7 시장 요약 (지수·환율)", log)
     market = fetch_market(log)
+    step("6/7 멀티 agent (수집 → 선정 → 분석 → 판정, 수 분 걸림)", log)
     # 멀티 agent: 수집 → 선정 → 분석 → 판정 (실패해도 나머지 리포트는 생성)
     from agents import pipeline, report as agent_report
     as_of = dt.date.today().isoformat()
@@ -550,6 +582,7 @@ def main():
     except Exception as e:
         log.append(f"agent 섹션 렌더링 실패 ({type(e).__name__}: {e})")
         sentiment_html, agents_html = "", ""
+    step("7/7 리포트 구성·파일 저장", log)
     today, page = build(lists, res, log, etf_self, market, sentiment_html, agents_html)
     path = os.path.join(OUT, f"{today}.html")
     with open(path, "w", encoding="utf-8") as f:
@@ -557,8 +590,9 @@ def main():
     shutil.copyfile(path, os.path.join(OUT, "latest.html"))
     with open(os.path.join(DATA, f"{today}.json"), "w", encoding="utf-8") as f:
         json.dump({"lists": lists, "res": res}, f, ensure_ascii=False, default=str)
+    step(log=log)
     errs = [t for t, a in res.items() if "error" in a]
-    print(f"[{dt.datetime.now():%F %T}] report: {path} | {len(res)} symbols, errors: {errs or 'none'} | " + " / ".join(log))
+    print(f"[{dt.datetime.now():%F %T}] report: {path} | {len(res)} symbols, errors: {errs or 'none'}", flush=True)
 
 
 if __name__ == "__main__":

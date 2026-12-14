@@ -26,4 +26,4 @@ HOST=$(echo "$url" | sed -E 's#^[a-z]+://##; s#[:/].*$##')
 QE=$(printf '%q' "$Q")
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$username@$HOST" \
   "cd ~/quant && TZ=Asia/Seoul PATH=\$HOME/.local/bin:\$PATH python3 -m agents.stock $QE"
-echo "VIEWER: http://$HOST:7007"
+echo "VIEWER: https://$HOST/quant/"

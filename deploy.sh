@@ -1,5 +1,5 @@
 #!/bin/bash
-# 원격 서버(.env 의 url, username)에 리포트 생성기와 웹 뷰어(7007)를 배포하고
+# 원격 서버(.env 의 url, username)에 리포트 생성기와 웹 뷰어(https://<url>/quant)를 배포하고
 # 매일 07:00(KST) 리포트 생성 cron 을 등록합니다.
 #
 # 사용법:
@@ -9,7 +9,7 @@
 #   ./deploy.sh --run      배포 후 서버에서 리포트를 한 번 바로 생성
 #
 # 뷰어 이미지는 로컬에서 빌드해 docker save/load 로 전송합니다(서버에서는 빌드하지 않음).
-# 서버 요구사항: ubuntu, SSH 키 접속, sudo(비밀번호 없이). docker·openpyxl 이 없으면 apt 로 설치합니다.
+# 서버 요구사항: ubuntu, SSH 키 접속, sudo(비밀번호 없이). docker·openpyxl 이 없으면 apt 로 설치합니다(openpyxl 은 apt 실패 시 uv·pip 로 사용자 site-packages 에 설치).
 # 서버의 claude CLI 로그인은 직접 해 두어야 합니다(멀티 agent LLM 호출용, 없으면 LLM 단계만 건너뜀).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -70,10 +70,29 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io docker-compose-v2 >/dev/null
   sudo systemctl enable --now docker
 fi
-if ! python3 -c 'import openpyxl' 2>/dev/null; then
-  echo "  python3-openpyxl 설치"
+# run_daily.sh(cron)가 쓰는 인터프리터와 같은 것으로 확인
+PY=/usr/bin/python3
+if ! $PY -c 'import openpyxl' 2>/dev/null; then
+  echo "  openpyxl 설치 (apt python3-openpyxl)"
   sudo apt-get update -qq || echo "  (apt update 일부 실패, 설치는 계속 시도)"
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-openpyxl >/dev/null
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-openpyxl >/dev/null \
+    || echo "  (apt 설치 실패, 사용자 site-packages 설치로 대체)"
+fi
+if ! $PY -c 'import openpyxl' 2>/dev/null; then
+  # apt 실패 시: 사용자 site-packages(~/.local/lib/pythonX.Y/site-packages)에 설치
+  SITE=$($PY -c 'import site; print(site.getusersitepackages())')
+  UV=$(command -v uv || { [ -x ~/.local/bin/uv ] && echo ~/.local/bin/uv; } || true)
+  if [ -n "$UV" ]; then
+    "$UV" pip install -q --python "$PY" --target "$SITE" openpyxl
+  elif $PY -m pip --version >/dev/null 2>&1; then
+    $PY -m pip install -q --user --break-system-packages openpyxl
+  fi
+fi
+if $PY -c 'import openpyxl' 2>/dev/null; then
+  echo "  openpyxl: $($PY -c 'import openpyxl; print(openpyxl.__version__, openpyxl.__file__)')"
+else
+  echo "  오류: openpyxl 을 설치하지 못했습니다. 리포트 생성이 실패합니다." >&2
+  exit 1
 fi
 REMOTE_PKG
 
@@ -148,9 +167,10 @@ if [ "$RUN_NOW" = 1 ]; then
 fi
 
 sleep 2
+# Caddy 에 /quant 연결이 없으면 추가하는 작업은 하지 않습니다(albacat_backend/caddy/Caddyfile 에서 관리).
 curl -fsS -o /dev/null -w "  뷰어 로컬 응답: %{http_code}\n" http://127.0.0.1:7007/login || echo "  경고: 뷰어 응답 없음"
 REMOTE_SCRIPT
 
-echo "==> 외부 접속 확인: http://$HOST:7007"
-curl -sS -m 8 -o /dev/null -w "  HTTP %{http_code}\n" "http://$HOST:7007/login" \
-  || echo "  외부에서 접속되지 않습니다. Lightsail 콘솔 > 네트워킹 > 방화벽에서 TCP 7007 을 열어야 합니다."
+echo "==> 외부 접속 확인: https://$HOST/quant/"
+curl -sS -m 8 -o /dev/null -w "  HTTP %{http_code}\n" "https://$HOST/quant/login" \
+  || echo "  외부에서 접속되지 않습니다. 서버 Caddy 의 /quant 설정을 확인하세요."

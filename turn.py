@@ -225,13 +225,16 @@ def _run(s):
         return s, {"error": str(e)}
 
 
-def run_all():
+def run_all(progress=None):
+    """progress(done, total, sym)가 있으면 종목 하나가 끝날 때마다 호출."""
     lists = load_lists()
     syms = sorted({x[0] for L in lists.values() for x in L})
     out = {}
     with ThreadPoolExecutor(8) as ex:
-        for s, a in ex.map(_run, syms):
+        for i, (s, a) in enumerate(ex.map(_run, syms), 1):
             out[s] = a
+            if progress:
+                progress(i, len(syms), s)
     return lists, out
 
 
