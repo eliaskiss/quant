@@ -1,10 +1,10 @@
 """매일 아침 상승전환 종목 리포트(HTML) 생성.
 
 1. holdings/ 의 보유종목 파일 갱신 (실패 시 기존 파일 유지)
-2. turn.run_all() 로 SPY / QQQ / KODEX200 상위 20개 추세 판정
+2. turn.run_all() 로 SPY / QQQ / KODEX200 상위 종목(turn.LIMITS) 추세 판정
 3. daily_report/YYYY-MM-DD.html 저장 (+ latest.html), 판정 결과는 daily_report/data/YYYY-MM-DD.json
 4. 직전 리포트 JSON 과 비교해 신규 상승전환 / 이탈 종목 표시
-5. 멀티 agent 파이프라인(agents/pipeline.py) 결과로 시장 심리 카드와 매수 판단 섹션 표시
+5. 상단 카드(주요 ETF, 시장경제, 시장심리)와 보유종목 분석(holdings_report.py) 섹션 표시
 """
 import datetime as dt
 import glob
@@ -21,6 +21,7 @@ HOLD = os.path.join(BASE, "holdings")
 OUT = os.path.join(BASE, "daily_report")
 DATA = os.path.join(OUT, "data")
 sys.path.insert(0, BASE)
+import holdings_report  # noqa: E402
 import turn  # noqa: E402
 
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"}
@@ -298,42 +299,82 @@ def table(items, empty="해당 종목 없음"):
     return f'<div class="tw"><table>{THEAD}<tbody>{"".join(items)}</tbody></table></div>'
 
 
-ETF_SYMBOL = {"SPY": "SPY", "QQQ": "QQQ", "KODEX200": "069500.KS"}
+# 리포트 상단 카드: (묶음, [(표시명, Yahoo 심볼, 배수, 값 형식, 등락 형식)])
+MARKET = [
+    ("주요 ETF", [("SPY", "SPY", 1, "${:,.2f}", "${:,.2f}"), ("QQQ", "QQQ", 1, "${:,.2f}", "${:,.2f}"),
+                ("SCHD", "SCHD", 1, "${:,.2f}", "${:,.2f}"), ("JEPQ", "JEPQ", 1, "${:,.2f}", "${:,.2f}"),
+                ("KODEX 200", "069500.KS", 1, "{:,.0f}원", "{:,.0f}원")]),
+    ("시장경제", [("원/달러", "KRW=X", 1, "{:,.2f}원", "{:,.2f}원"), ("원/엔 (100엔)", "JPYKRW=X", 100, "{:,.2f}원", "{:,.2f}원"),
+              ("국내 금 (1돈)", "KRXGOLD", 3.75, "{:,.0f}원", "{:,.0f}원"), ("국제 금 (1온스)", "GC=F", 1, "${:,.2f}", "${:,.2f}"),
+              ("WTI 원유", "CL=F", 1, "${:,.2f}", "${:,.2f}"), ("미국 10년물 국채금리", "^TNX", 1, "{:,.3f}%", "{:,.3f}%p"),
+              ("미국 5년물 국채금리", "^FVX", 1, "{:,.3f}%", "{:,.3f}%p")]),
+]
+CHART_MONTHS_DAYS = 183  # 그래프 기간: 6개월(달력일)
 
-# 리포트 최상단 시장 요약: (표시명, Yahoo 심볼, 배수, 가격 형식)
-MARKET = [("SPY", "SPY", 1, "${:,.2f}"), ("QQQ", "QQQ", 1, "${:,.2f}"), ("KODEX 200", "069500.KS", 1, "{:,.0f}원"),
-          ("원/달러", "KRW=X", 1, "{:,.2f}원"), ("원/엔 (100엔)", "JPYKRW=X", 100, "{:,.2f}원")]
-SPARK_DAYS = 22  # 약 1개월
+
+def fetch_krx_gold():
+    """KRX 금 현물 1g 종가(원), 네이버 증권. turn.fetch와 같은 [(날짜, 종가, 거래량)] 형식. 1돈은 3.75g."""
+    from collect import http
+    rows = {}
+    for page in range(1, 4):  # 60일씩, 6개월에 필요한 만큼
+        d = http.get_json("https://m.stock.naver.com/front-api/marketIndex/prices?category=metals"
+                          f"&reutersCode=M04020000&page={page}&pageSize=60")["result"]
+        rows.update({dt.date.fromisoformat(x["localTradedAt"][:10]): float(x["closePrice"].replace(",", "")) for x in d})
+        if len(d) < 60:
+            break
+    return [(k, rows[k], 0) for k in sorted(rows)]
 
 
 def fetch_market(log):
+    """[(묶음, [카드 데이터])]. 조회에 실패한 항목은 빼고 log에 남긴다."""
     out = []
-    for label, sym, mul, fmt in MARKET:
-        try:
-            rows = turn.fetch(sym)
-            if len(rows) < 2:
-                raise ValueError(f"{len(rows)} rows")
-            out.append({"label": label, "sym": sym, "fmt": fmt,
-                        "series": [(d.isoformat(), c * mul) for d, c, _ in rows[-(SPARK_DAYS + 1):]]})
-        except Exception as e:
-            log.append(f"{sym} 시장 요약 조회 실패 ({e})")
+    for title, specs in MARKET:
+        cards = []
+        for label, sym, mul, fmt, dfmt in specs:
+            try:
+                rows = fetch_krx_gold() if sym == "KRXGOLD" else turn.fetch(sym)
+                rows = [r for r in rows if (rows[-1][0] - r[0]).days <= CHART_MONTHS_DAYS]
+                if len(rows) < 2:
+                    raise ValueError(f"{len(rows)} rows")
+                cards.append({"label": label, "sym": sym, "fmt": fmt, "dfmt": dfmt,
+                              "series": [(d.isoformat(), c * mul) for d, c, _ in rows]})
+            except Exception as e:
+                log.append(f"{sym} 시장 요약 조회 실패 ({e})")
+        out.append((title, cards))
     return out
 
 
-def _spark(vals, w=150, h=36):
-    """1개월 종가 선 그래프. 국내 증시 관례대로 전일 대비 오른 구간은 --rise(빨강), 내린 구간은 --fall(파랑)로 칠한다.
+def fetch_sentiment(as_of, log):
+    """시장심리 지수를 조회해 data/collect/날짜.json에 저장한다(/stock 분석도 이 파일을 읽는다)."""
+    from collect import sentiment
+    p = os.path.join(DATA, "collect", f"{as_of}.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            col = json.load(f)
+    except (OSError, ValueError):
+        col = {"as_of": as_of}
+    col["sentiment"] = sentiment.all_indices(log)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(col, f, ensure_ascii=False, indent=1)
+    os.replace(p + ".tmp", p)
+    return col
+
+
+def _spark(vals, w=150, h=36, color=None):
+    """종가 선 그래프. color를 주면 한 색으로 그린다(기간이 길어 일별 색 구분이 뭉개질 때). 국내 증시 관례대로 전일 대비 오른 구간은 --rise(빨강), 내린 구간은 --fall(파랑)로 칠한다.
     같은 방향이 이어지는 구간은 하나의 polyline 으로 묶고(경계점 공유), 보합 구간은 앞 구간 색을 따른다."""
     lo, hi = min(vals), max(vals)
     rng = (hi - lo) or 1
     xy = [f"{i * w / (len(vals) - 1):.1f},{h - 2 - (v - lo) / rng * (h - 4):.1f}" for i, v in enumerate(vals)]
-    runs = []  # [color, [points]]
-    for i in range(1, len(vals)):
+    runs = [[color, xy]] if color else []  # [color, [points]]
+    for i in range(1, len(vals) if not color else 0):
         d = vals[i] - vals[i - 1]
-        color = "--rise" if d > 0 else "--fall" if d < 0 else (runs[-1][0] if runs else "--muted")
-        if runs and runs[-1][0] == color:
+        c = "--rise" if d > 0 else "--fall" if d < 0 else (runs[-1][0] if runs else "--muted")
+        if runs and runs[-1][0] == c:
             runs[-1][1].append(xy[i])
         else:
-            runs.append([color, [xy[i - 1], xy[i]]])
+            runs.append([c, [xy[i - 1], xy[i]]])
     lines = "".join(f"<polyline points='{' '.join(p)}' fill=none stroke='var({c})' stroke-width=1.6 "
                     f"vector-effect=non-scaling-stroke stroke-linejoin=round stroke-linecap=round />" for c, p in runs)
     return (f"<svg viewBox='0 0 {w} {h}' width='100%' height='{h}' preserveAspectRatio='none' aria-hidden=true>"
@@ -341,94 +382,33 @@ def _spark(vals, w=150, h=36):
 
 
 def market_section(market):
-    if not market:
-        return ""
-    cards = []
-    for m in market:
-        s = m["series"]
-        (d0, p0), (d1, p1) = s[-2], s[-1]
-        chg, pct = p1 - p0, (p1 / p0 - 1) * 100
-        mpct = (p1 / s[0][1] - 1) * 100
-        color = "--rise" if chg > 0 else "--fall" if chg < 0 else "--muted"
-        arrow = "▲" if chg > 0 else "▼" if chg < 0 else "–"
-        amt = m["fmt"].format(abs(chg)).replace("$", "")
-        cards.append(
-            f"<div class='card mk'><div class=ct><b>{html.escape(m['label'])}</b><span class=sub>{d1[5:]}</span></div>"
-            f"<div class=mkp>{m['fmt'].format(p1)}</div>"
-            f"<div style='color:var({color})'>{arrow} {amt} ({pct:+.2f}%)</div>"
-            f"{_spark([v for _, v in s])}"
-            f"<div class=sub>전일({d0[5:]}) {m['fmt'].format(p0)} · 1개월 {mpct:+.1f}%</div></div>")
-    return ("<div class=mkgrid>" + "".join(cards) + "</div>"
-            "<div class=sub style='margin-top:4px'>전일 대비는 직전 거래일 종가 기준 · 그래프는 최근 약 1개월 종가"
-            "(<span style='color:var(--rise)'>상승일</span>/<span style='color:var(--fall)'>하락일</span> 구간 색 구분) · "
-            "환율은 Yahoo Finance 일별 값(KRW=X, JPYKRW=X), 장중에 생성하면 당일 값이 진행 중일 수 있음</div>")
-
-
-def _etf_agg(lists, res):
-    """ETF별 {상태그룹: 비중합}, 상위N 비중합."""
-    out = {}
-    for etf, L in lists.items():
-        agg = {}
-        for t, _, w in L:
-            a = res.get(t)
-            k = group(a["state"]) if a and "error" not in a else "판정 불가"
-            agg[k] = agg.get(k, 0) + w
-        out[etf] = (agg, sum(agg.values()))
-    return out
+    dirc = lambda x: "--rise" if x > 0 else "--fall" if x < 0 else "--muted"
+    out = ""
+    for title, items in market or []:
+        cards = []
+        for m in items:
+            s = m["series"]
+            (d0, p0), (d1, p1) = s[-2], s[-1]
+            chg, total = p1 - p0, (p1 / s[0][1] - 1) * 100
+            arrow = "▲" if chg > 0 else "▼" if chg < 0 else "–"
+            cards.append(
+                f"<div class='card mk'><div class=ct><b>{html.escape(m['label'])}</b><span class=sub>{d1[5:]}</span></div>"
+                f"<div class=mkp>{m['fmt'].format(p1)}</div>"
+                f"<div style='color:var({dirc(chg)})'>{arrow} {m['dfmt'].format(abs(chg))} ({(p1 / p0 - 1) * 100:+.2f}%)</div>"
+                f"{_spark([v for _, v in s], color=dirc(total))}"
+                f"<div class=sub>전일({d0[5:]}) {m['fmt'].format(p0)} · 6개월 {total:+.1f}%</div></div>")
+        wide = " style='grid-template-columns:repeat(auto-fit,minmax(230px,1fr))'" if len(cards) > 5 else ""  # 한 장만 다음 줄로 밀리지 않게
+        body = f"<div class=mkgrid{wide}>" + "".join(cards) + "</div>" if cards else "<p class=empty>조회하지 못했습니다.</p>"
+        out += f"<h3>{title}</h3>{body}"
+    return out + ("<div class=sub style='margin-top:4px'>전일 대비는 직전 거래일 종가 기준 · 그래프는 최근 6개월 종가"
+                  "(6개월 동안 <span style='color:var(--rise)'>상승</span>/<span style='color:var(--fall)'>하락</span>) · "
+                  "국내 금은 KRX 금시장 1g 종가 × 3.75(부가세·세공비 제외, 금은방 판매가와 다름) · 환율·국제 금·원유·국채금리는 Yahoo Finance 일별 값이며 당일 값은 진행 중일 수 있음</div>" if out else "")
 
 
 GRADE_COLOR = {"A": "--up", "B": "--trend", "C": "--warn", "D": "--down", "N/A": "--muted"}
 
 
-def closing_section(lists, ok, meta, etf_self, prev, log):
-    """ETF별 추세 요약. (매수 추천은 멀티 agent 섹션 agents/report.py로 대체)"""
-    cur = _etf_agg(lists, ok)
-    old = _etf_agg(prev["lists"], prev["res"]) if prev else {}
-
-    def pct_up(agg, tot):
-        return (agg.get("상승전환 확인", 0) + agg.get("상승추세 유지", 0)) / tot * 100 if tot else 0
-
-    def pct_dn(agg, tot):
-        return agg.get("하락추세", 0) / tot * 100 if tot else 0
-
-    # ── ETF별 추세 요약
-    rows = []
-    for etf, L in lists.items():
-        agg, tot = cur[etf]
-        up, dn = pct_up(agg, tot), pct_dn(agg, tot)
-        delta = ""
-        if etf in old:
-            d = up - pct_up(*old[etf])
-            delta = f'<div class=sub>전일 대비 {"+" if d >= 0 else ""}{d:.1f}%p</div>'
-        if up >= 60:
-            verdict, color, act = "강세", "--trend", "적립식 유지, 눌림목 추가매수 유효"
-        elif dn >= 60:
-            verdict, color, act = "약세", "--down", "신규 목돈 보류, 소액 분할만. 대형 비중 종목의 전환 기준가 돌파 확인 후 확대"
-        else:
-            verdict, color, act = "혼조", "--warn", "지수 전체보다 상승추세 종목 선별 접근"
-        s = etf_self.get(etf)
-        self_s = (f"{badge(s['state'])}<div class=sub>고점 대비 {s['dd']:.1f}% · RSI {s['rsi']:.0f}"
-                  f"{' · 50일선 위' if s['a50'] else ' · 50일선 아래'}{' · 200일선 위' if s['a200'] else ' · 200일선 아래'}</div>"
-                  if s and "error" not in s else "-")
-        top3 = " · ".join(f"{html.escape(name_of(t, n))} <span style='color:var({STATE_COLOR[group(ok[t]['state'])]})'>"
-                          f"{html.escape(group(ok[t]['state']))}</span>"
-                          for t, n, w in L[:3] if ok.get(t))
-        rows.append(f"<tr><td><b>{etf}</b></td><td>{self_s}</td>"
-                    f"<td class=num><b style='color:var(--trend)'>{up:.1f}%</b>{delta}</td>"
-                    f"<td class=num><b style='color:var(--down)'>{dn:.1f}%</b></td>"
-                    f"<td style='white-space:normal'>{top3}</td>"
-                    f"<td style='white-space:normal'><span class=badge style='--c:var({color})'>{verdict}</span> {act}</td></tr>")
-    etf_tbl = ("<div class=tw><table><thead><tr><th>ETF</th><th>ETF 자체 추세</th><th>상승 비중<br>(전환+유지)</th>"
-               "<th>하락추세 비중</th><th>상위 3종목 상태</th><th>판단</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>")
-
-    return f"""
-<h2>📋 ETF별 추세 요약</h2>
-<p class="sub">상승/하락 비중은 분석 대상 상위 종목의 ETF 내 비중 합 기준 · 강세: 상승 60% 이상 · 약세: 하락추세 60% 이상</p>
-{etf_tbl}
-"""
-
-
-def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents_html=""):
+def build(lists, res, market=None, sentiment_html="", holdings_html=""):
     now = dt.datetime.now()
     today = now.strftime("%Y-%m-%d")
     prev_day, prev = prev_snapshot(today)
@@ -458,27 +438,6 @@ def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents
     new_up = {t for t in up if prev and t not in prev_up}
     lost_up = [t for t in prev_up if t in ok and ok[t] and g(t) != "상승전환 확인"]
     turning = [t for t in ok if ok[t] and g(t) in ("전환 진행", "바닥 반등 시도")]
-    near = [t for t in ok if ok[t] and g(t) in ("하락추세", "반등 중", "조정 중")
-            and ok[t].get("conf_gap") is not None and 0 < ok[t]["conf_gap"] <= 5]
-    near.sort(key=lambda t: ok[t]["conf_gap"])
-
-    # ETF별 상태 비중
-    summary = []
-    for etf, L in lists.items():
-        agg = {}
-        for t, name, w in L:
-            agg[g(t)] = agg.get(g(t), 0) + w
-        tot = sum(agg.values())
-        bar = "".join(f'<span style="width:{v / tot * 100:.2f}%;background:var({STATE_COLOR[k]})" title="{k} {v:.1f}%"></span>'
-                      for k, v in sorted(agg.items(), key=lambda kv: STATE_ORDER.index(kv[0])))
-        legend = " · ".join(f'<span class="dot" style="--c:var({STATE_COLOR[k]})"></span>{k} {v:.1f}%'
-                            for k, v in sorted(agg.items(), key=lambda kv: STATE_ORDER.index(kv[0])))
-        upw = agg.get("상승전환 확인", 0) + agg.get("상승추세 유지", 0)
-        dnw = agg.get("하락추세", 0)
-        summary.append(f'<div class="card"><div class="ct"><b>{etf}</b><span class=sub>상위 {len(L)}개 비중 {tot:.1f}%</span></div>'
-                       f'<div class="kpi"><div><span class=lbl>상승 (전환+유지)</span><b style="color:var(--trend)">{upw:.1f}%</b></div>'
-                       f'<div><span class=lbl>하락추세</span><b style="color:var(--down)">{dnw:.1f}%</b></div></div>'
-                       f'<div class="bar">{bar}</div><div class="legend">{legend}</div></div>')
 
     all_rows = []
     for etf, L in lists.items():
@@ -489,8 +448,6 @@ def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents
     scope = " · ".join(f"{etf} 상위 {len(L)}개" + (f"(요청 {turn.LIMITS[etf]}개, 소스 한계)" if len(L) < turn.LIMITS[etf] else "")
                        for etf, L in lists.items())
 
-    final_html = closing_section(lists, ok, meta, etf_self or {}, prev, log)
-
     lost_html = ""
     if lost_up:
         lost_html = ("<p class=note>전일 상승전환 확인에서 이탈: " +
@@ -500,13 +457,12 @@ def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>상승전환 리포트 {today}</title>
 <style>
-{CSS}
+{CSS}{holdings_report.CSS}
 </style></head><body><main>
 <h1>상승전환 리포트 · {today}</h1>
 <div class="sub">데이터 기준 {data_date} 종가 · 생성 {now.strftime('%Y-%m-%d %H:%M')} · 비교 대상 {prev_day or '없음(첫 리포트)'} · 대상: {scope}</div>
 {market_section(market)}
-{sentiment_html}
-<div class="grid">{''.join(summary)}</div>
+{'<h3>시장심리</h3>' + sentiment_html if sentiment_html else ''}
 
 <h2>🟢 상승전환 확인 ({len(up)}종목{f', 신규 {len(new_up)}' if new_up else ''})</h2>
 <p class="sub">최근 하락(고점 대비 -15% 이상 또는 200일선 이탈) 후 높은 저점 형성 + 직전 고점 돌파 + 50일선 위</p>
@@ -516,26 +472,10 @@ def build(lists, res, log, etf_self=None, market=None, sentiment_html="", agents
 <p class="sub">주가가 이동평균선 위로 올라섰지만 골든크로스(50일선 &gt; 200일선) 전, 또는 200일선 회복 전</p>
 {table(mk(turning))}
 
-<h2>👀 전환 임박 관찰 ({len(near)}종목)</h2>
-<p class="sub">아직 하락/조정 상태이지만 전환 기준가(직전 고점)까지 5% 이내 · 기준가 돌파 시 거래량 동반 여부 확인 필요</p>
-{table([row(t, meta[t]['name'], ', '.join(meta[t]['etfs']), ok[t]) for t in near])}
-
 <h2>전체 종목</h2>
 {''.join(all_rows)}
 
-<h2>판정 기준</h2>
-<div class="tw"><table class="crit"><tbody>
-<tr><td>{badge('상승추세 유지')}</td><td>종가 &gt; 50일선 &gt; 200일선, 200일선 상승 중, 52주 고점 대비 -10% 이내</td></tr>
-<tr><td>{badge('상승전환 확인')}</td><td>최근 하락 이력 + 높은 저점 + 직전 고점(마지막 저점 이전 피벗 고점) 종가 돌파 + 50일선 위 (돌파 후 -3% 이상 되밀리면 무효)</td></tr>
-<tr><td>{badge('전환 진행(골든크로스 대기)')}</td><td>종가가 50일·200일선 위, 50일선은 아직 200일선 아래</td></tr>
-<tr><td>{badge('반등 중(고점 미돌파)')} {badge('조정 중(장기추세 유지)')}</td><td>200일선 위에서 단기 고점 미돌파 / 50일선 하회</td></tr>
-<tr><td>{badge('하락추세')}</td><td>종가가 50일·200일선 아래. "(초기)"는 데드크로스 전, "+ 반등 신호"는 MACD 골든크로스 &amp; RSI&gt;45 또는 높은 저점</td></tr>
-<tr><td>피벗</td><td>좌우 5거래일 기준 최고/최저 종가, 최근 약 9개월 · RSI 14 · MACD 12/26/9 · 돌파 거래량은 직전 50일 평균 대비</td></tr>
-</tbody></table></div>
-{final_html}
-{agents_html}
-<footer>데이터: Yahoo Finance·네이버(가격), State Street(SPY 보유종목), stockanalysis.com(보유종목·재무·실적일), 네이버(테마·거래대금·공시), Nasdaq(미국 거래대금), CNN·alternative.me(공포·탐욕 지수), LLM: Claude Code CLI · 일봉 종가 기반 기계적 판정이며 투자 자문이 아닙니다.<br>
-{'<br>'.join(html.escape(x) for x in log)}</footer>
+{holdings_html}
 </main></body></html>"""
     return today, page
 
@@ -545,13 +485,13 @@ def main():
     os.makedirs(HOLD, exist_ok=True)  # git 제외 폴더라 새로 clone하면 없음
     log = []
     print(f"===== 상승전환 리포트 생성 시작 {dt.datetime.now().astimezone():%F %T %Z} =====", flush=True)
-    step("1/7 보유종목 파일 갱신 (SPY xlsx, QQQ·KODEX 200 html)")
+    step("1/6 보유종목 파일 갱신 (SPY xlsx, QQQ·KODEX 200 html)")
     refresh_holdings(log)
-    step("2/7 전체 구성종목 CSV 갱신 (KODEX 200, QQQ)", log)
+    step("2/6 전체 구성종목 CSV 갱신 (KODEX 200, QQQ)", log)
     build_k200_csv(log)
     build_qqq_csv(log)
 
-    step("3/7 추세 판정 (turn.run_all)", log)
+    step("3/6 추세 판정 (turn.run_all)", log)
     marks = set()
 
     def progress(i, n, sym):
@@ -562,28 +502,22 @@ def main():
 
     lists, res = turn.run_all(progress)
     load_kr_names(res.keys(), log)
-    step("4/7 ETF 자체 추세 판정 (SPY, QQQ, KODEX 200)", log)
-    etf_self = {}
-    for etf, sym in ETF_SYMBOL.items():
-        try:
-            etf_self[etf] = turn.analyze(sym)
-            print(f"    - {etf}: {etf_self[etf].get('state', '?')}", flush=True)
-        except Exception as e:
-            log.append(f"{sym} ETF 자체 분석 실패 ({e})")
-    step("5/7 시장 요약 (지수·환율)", log)
+    step("4/6 시장 요약 (주요 ETF·시장경제·시장심리)", log)
     market = fetch_market(log)
-    step("6/7 멀티 agent (수집 → 선정 → 분석 → 판정, 수 분 걸림)", log)
-    # 멀티 agent: 수집 → 선정 → 분석 → 판정 (실패해도 나머지 리포트는 생성)
-    from agents import pipeline, report as agent_report
-    as_of = dt.date.today().isoformat()
-    pipeline.run(as_of, log)
+    today = dt.date.today()
+    dr = sys.modules[__name__]
+    col = {}
     try:
-        sentiment_html, agents_html = agent_report.render(as_of, sys.modules[__name__])
+        from agents import report as agent_report
+        col = fetch_sentiment(today.isoformat(), log)
+        sentiment_html = agent_report.sentiment_section(col, dr)
     except Exception as e:
-        log.append(f"agent 섹션 렌더링 실패 ({type(e).__name__}: {e})")
-        sentiment_html, agents_html = "", ""
-    step("7/7 리포트 구성·파일 저장", log)
-    today, page = build(lists, res, log, etf_self, market, sentiment_html, agents_html)
+        log.append(f"시장심리 실패 ({type(e).__name__}: {e})")
+        sentiment_html = ""
+    step("5/6 보유종목 분석 (기술·펀더멘털·최근 시황)", log)
+    holdings_html = holdings_report.section(today, dr, log, market=market, sentiment=col.get("sentiment"))
+    step("6/6 리포트 구성·파일 저장", log)
+    today, page = build(lists, res, market, sentiment_html, holdings_html)
     path = os.path.join(OUT, f"{today}.html")
     with open(path, "w", encoding="utf-8") as f:
         f.write(page)

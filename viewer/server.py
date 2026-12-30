@@ -2,6 +2,7 @@
 
 - 리포트 폴더(REPORT_DIR)의 YYYY-MM-DD.html 을 날짜별로 골라 볼 수 있습니다.
 - /stock 단일 종목 리포트(REPORT_DIR/stock/{심볼}_{날짜}.html)는 '종목 리포트' 목록에서 고릅니다.
+- 보유종목 추가·삭제는 /portfolio 화면에서 하고 PORTFOLIO_FILE(JSON)에 저장합니다(portfolio.py).
 - 로그인 정보는 USERS_FILE(JSON)에서 읽습니다. 파일이 바뀌면 다음 로그인 때 다시 읽습니다.
   형식: {"users": {"아이디": "pbkdf2_sha256$반복수$salt(hex)$hash(hex)"}}
   비밀번호 해시는 `python3 passwd.py 아이디`로 만듭니다.
@@ -23,6 +24,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
+
+import portfolio
 
 REPORT_DIR = Path(os.environ.get("REPORT_DIR", "/reports"))
 USERS_FILE = Path(os.environ.get("USERS_FILE", "/config/users.json"))
@@ -174,9 +177,31 @@ iframe{{flex:1;width:100%;border:0;background:#fff}}
 <a class="btn" href="{next_href}" aria-disabled="{next_dis}" title="다음 날짜">▶</a>
 <a class="btn" href="{open_href}" target="_blank" rel="noopener">새 탭</a>
 <select aria-label="종목 리포트" onchange="if(this.value)location.href='{base}/?s='+this.value">{stock_options}</select>
+<a class="btn" href="{base}/portfolio">보유종목 관리</a>
 <span class="sp"></span><span class="who">{user} · 총 {count}개</span>
 <form method="post" action="{base}/logout" style="margin:0"><button class="btn" type="submit">로그아웃</button></form>
 </header>{body}</body></html>"""
+
+PORTFOLIO_HTML = """<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>보유종목 관리</title>{icon}
+<style>{css}
+main{{max-width:760px;margin:0 auto;padding:20px 16px 48px}}h1{{font-size:20px;margin:12px 0 4px}}h2{{font-size:16px;margin:28px 0 8px}}
+.sub{{color:var(--muted);font-size:13px}}.row{{display:flex;gap:8px;margin-top:12px}}.row input{{flex:1;min-width:0}}
+input,.btn{{padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)}}.btn{{cursor:pointer;white-space:nowrap}}
+.pri{{background:var(--accent);border-color:var(--accent);color:#fff}}.del{{color:var(--err)}}
+.msg{{margin-top:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)}}.msg.err{{color:var(--err);border-color:var(--err)}}
+table{{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px}}
+td{{padding:10px 12px;border-bottom:1px solid var(--line)}}tr:last-child td{{border-bottom:0}}td:last-child{{text-align:right;width:1%}}form{{margin:0}}
+</style></head><body><main>
+<a href="{base}/">← 리포트로 돌아가기</a>
+<h1>보유종목 관리</h1><div class="sub">변경 내용은 다음 리포트 생성(매일 07:00)부터 반영됩니다.</div>
+{message}
+<h2>종목 추가</h2>
+<form class="row" method="get" action="{base}/portfolio"><input name="q" value="{q}" maxlength="60" aria-label="종목명 또는 코드"
+ placeholder="종목명, 코드, 티커 (예: 삼성전자, 005930, NVDA)" required><button class="btn pri" type="submit">검색</button></form>
+{results}
+<h2>보유종목 ({count})</h2>{items}
+</main></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -280,6 +305,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             q = parse_qs(url.query)
             return self.index(user, q.get("d", [None])[0], q.get("s", [None])[0])
+        if url.path == "/portfolio":
+            return self.portfolio_page(parse_qs(url.query).get("q", [""])[0])
         m = re.fullmatch(r"/r/(\d{4}-\d{2}-\d{2})\.html", url.path)
         if m:
             return self.report(m.group(1))
@@ -298,6 +325,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.login()
         if path == "/logout":
             return self.logout()
+        if path in ("/portfolio/add", "/portfolio/delete"):
+            user = self.session_user()
+            if not user:
+                return self.redirect("/login?next=" + quote("/portfolio", safe=""))
+            return self.portfolio_change(user, path.rsplit("/", 1)[1])
         self.send(404, "Not found", "text/plain")
 
     # ---------- 화면 ----------
@@ -335,6 +367,47 @@ class Handler(BaseHTTPRequestHandler):
             for tok in self.session_tokens():
                 _sessions.pop(tok, None)
         self.redirect("/login", {"Set-Cookie": self.cookie_header("", 0)})
+
+    def portfolio_page(self, q="", message="", error=False, code=200):
+        items, found, held_error = [], [], ""
+        try:
+            items = portfolio.load()
+            found = portfolio.search(q)
+        except portfolio.PortfolioError as e:
+            held_error = str(e)
+        if held_error and not message:
+            message, error = held_error, True
+        held = {x["sym"] for x in items}
+
+        def button(action, sym, label, cls):
+            return (f'<form method="post" action="{BASE_PATH}/portfolio/{action}"><input type="hidden" name="sym" value="{html.escape(sym)}">'
+                    f'<button class="btn {cls}" type="submit">{label}</button></form>')
+
+        def table(rows):
+            return "<table>" + "".join(
+                f'<tr><td><b>{html.escape(n)}</b> <span class="sub">{html.escape(s)}</span></td><td>{b}</td></tr>' for n, s, b in rows) + "</table>"
+
+        results = ""
+        if found:
+            results = "<h2>검색 결과</h2>" + table(
+                [(x["name"], f'{x["sym"]} · {x["exch"]}', '<span class="sub">보유 중</span>' if x["sym"] in held
+                  else button("add", x["sym"], "추가", "pri")) for x in found])
+        elif q.strip() and not held_error:
+            results = '<p class="sub">검색 결과가 없습니다. 한국과 미국에 상장된 종목만 추가할 수 있습니다.</p>'
+        listing = (table([(x["name"], f'{x["sym"]} · {x["added"]} 추가', button("delete", x["sym"], "삭제", "del")) for x in items])
+                   if items else '<p class="sub">등록된 보유종목이 없습니다.</p>')
+        self.send(code, PORTFOLIO_HTML.format(
+            css=PAGE_CSS, icon=ICON_LINK, base=BASE_PATH, q=html.escape(q), count=len(items), results=results, items=listing,
+            message=f'<div class="msg{" err" if error else ""}" role="status">{html.escape(message)}</div>' if message else ""))
+
+    def portfolio_change(self, user, action):
+        sym = self.read_form().get("sym", "").strip()
+        try:
+            item = (portfolio.add if action == "add" else portfolio.remove)(sym)
+        except portfolio.PortfolioError as e:
+            return self.portfolio_page(message=str(e), error=True, code=400)
+        print(f"[viewer] 보유종목 {action} user={user!r} sym={item['sym']}", flush=True)
+        self.redirect("/portfolio")
 
     def index(self, user, date, stock=None):
         dates = report_dates()

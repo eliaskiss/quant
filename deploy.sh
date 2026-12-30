@@ -34,7 +34,7 @@ DIR=quant   # 서버 홈 아래 배포 경로
 SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 "$REMOTE")
 
 echo "==> 대상: $REMOTE:~/$DIR"
-"${SSH[@]}" "mkdir -p ~/$DIR/daily_report ~/$DIR/holdings ~/$DIR/logs ~/$DIR/viewer/config"
+"${SSH[@]}" "mkdir -p ~/$DIR/daily_report ~/$DIR/holdings ~/$DIR/logs ~/$DIR/portfolio ~/$DIR/viewer/config"
 
 echo "==> 코드 동기화"
 rsync -az --delete-after \
@@ -45,7 +45,7 @@ rsync -az --delete-after \
   --include='/viewer/config/users.example.json' \
   --exclude='*' \
   --filter='P /daily_report/' --filter='P /holdings/' --filter='P /logs/' \
-  --filter='P /viewer/config/users.json' --filter='P /fund_cache.json' --filter='P /turn.json' --filter='P /cache/' \
+  --filter='P /viewer/config/users.json' --filter='P /fund_cache.json' --filter='P /turn.json' --filter='P /cache/' --filter='P /portfolio/' \
   ./ "$REMOTE:$DIR/"
 
 echo "==> 기존 리포트·보유종목 데이터 복사 (서버에 없는 파일만)"

@@ -3,10 +3,10 @@ FROM python:3.12-slim
 LABEL app=quant-report-viewer
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    REPORT_DIR=/reports USERS_FILE=/config/users.json PORT=7007
+    REPORT_DIR=/reports USERS_FILE=/config/users.json PORTFOLIO_FILE=/portfolio/portfolio.json PORT=7007
 
 WORKDIR /app
-COPY server.py passwd.py ./
+COPY server.py passwd.py portfolio.py ./
 
 USER 1000:1000
 EXPOSE 7007

@@ -16,6 +16,8 @@ services:
     volumes:
       - ../daily_report:/reports:ro
       - ./config:/config:ro
+      # 보유종목 목록만 쓰기 가능 (뷰어의 '보유종목 관리')
+      - ../portfolio:/portfolio
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

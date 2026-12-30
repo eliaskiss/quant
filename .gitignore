@@ -21,6 +21,9 @@ holdings/
 daily_report/
 turn.json
 
+# 보유종목 목록 (뷰어에서 관리)
+portfolio/
+
 # 에디터·OS
 .vscode/
 .idea/

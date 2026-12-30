@@ -13,6 +13,8 @@ ETF·주식 투자 분석 작업 폴더입니다. 2026-11-12 Claude Code 세션�
 | `turn.py` | 추세 전환 판정 엔진. 대상은 SPY 30, QQQ 30, KODEX 200 50개(`LIMITS`). `run_all()`, `analyze(sym)`, `parse_sa()` 제공 |
 | `turn.json` | `turn.py`를 단독 실행할 때 생성됩니다. 다른 코드에서는 읽지 않습니다. |
 | `daily_report.py` | 상승전환 HTML 리포트 생성기 |
+| `holdings_report.py` | 보유종목 분석 섹션(기술적 분석·펀더멘털·최근 시황). `python3 holdings_report.py NVDA 005930.KS`로 단독 확인(`cache/holdings_preview.html`). 재무제표는 `cache/financials.json`에 7일 캐시 |
+| `portfolio/portfolio.json` | 사용자의 보유종목 목록(git 제외, **서버 파일이 원본**, 배포가 덮어쓰지 않음). 뷰어 '보유종목 관리'(`/portfolio`)에서 추가·삭제하며, 저장·검색 코드는 `viewer/portfolio.py`. ETF 구성종목을 담는 `holdings/`와는 다름 |
 | `fundamentals.py` | 매수 후보 재무 조회·등급(`get_many`, `grade`). 캐시는 `fund_cache.json` |
 | `run_daily.sh` | cron 진입점. 로그는 `logs/daily_report.log`에 쌓입니다. |
 | `daily_report/` | `YYYY-MM-DD.html`, `latest.html`, `data/YYYY-MM-DD.json`(판정 스냅샷, 전일 비교용) |
@@ -31,11 +33,11 @@ ETF·주식 투자 분석 작업 폴더입니다. 2026-11-12 Claude Code 세션�
 | 항목 | 내용 |
 |---|---|
 | 스케줄 | 서버 cron `0 22 * * *` UTC = 07:00 KST (`deploy.sh`가 등록). 로컬 crontab 줄은 주석 처리 상태 |
-| 처리 순서 | 1) 보유종목 파일 갱신(실패하면 기존 파일 유지) 2) `turn.run_all()` 3) 시장 요약 조회 4) 멀티 agent 파이프라인(`agents/pipeline.py`: 수집 → 선정 → 분석 → 판정, 약 5분, 실패해도 나머지 리포트는 생성, 끄기 `QUANT_AGENTS=0`) 5) HTML과 JSON 저장 6) 직전 JSON과 비교해 신규 전환(NEW)과 이탈 종목 표시 |
-| 리포트 섹션 | 시장 요약(SPY·QQQ·KODEX 200·원/달러·원/100엔의 전일 대비 등락과 1개월 그래프, `MARKET`·`fetch_market`) / **시장 심리**(CNN 공포·탐욕, VIX, 한국 합성, 코인) / ETF별 상태 비중 카드 / 상승전환 확인 / 전환 진행 / 전환 임박(기준가까지 5% 이내) / 전체 종목 / 판정 기준 / **ETF별 추세 요약** / **멀티 agent 매수 판단**(`agents/report.py`: 오늘의 판단, 고정 ETF 5종, 매수·관망·제외, 선정 테마, 거래대금 상위, 판정 기준) |
+| 처리 순서 | 1) ETF 구성종목 파일 갱신(실패하면 기존 파일 유지) 2) `turn.run_all()` 3) 주요 ETF·시장경제·시장심리 조회(시장심리는 `data/collect/날짜.json`에 저장하며 `/stock`도 읽음) 4) 보유종목 분석(`holdings_report.section`) 5) HTML과 JSON 저장 6) 직전 JSON과 비교해 신규 전환(NEW)과 이탈 종목 표시. 멀티 agent 파이프라인(`agents/pipeline.py`)은 2026-12-30부터 매일 리포트에서 실행하지 않으며, `agents/`는 `/stock`에서만 씁니다 |
+| 리포트 섹션 | **주요 ETF**(SPY·QQQ·SCHD·JEPQ·KODEX 200) / **시장경제**(원/달러, 원/100엔, 국내 금 1돈(KRX 금 1g × 3.75, `fetch_krx_gold`, 네이버 `front-api/marketIndex/prices`의 `M04020000`), 국제 금 `GC=F`, WTI `CL=F`, 미국 10년물 `^TNX`·5년물 `^FVX`): 전일 대비 값·%와 6개월 그래프(`MARKET`·`fetch_market`) / **시장심리**(CNN 공포·탐욕, VIX, 한국 합성, 코인) / 상승전환 확인 / 전환 진행 / 전체 종목 / **보유종목 분석**. 하단(footer)은 없으며 실행 로그는 `logs/daily_report.log`에서 봅니다. 투자 자문이 아니라는 안내는 보유종목 섹션 끝에 있습니다 |
 | 재무 분석 (`fundamentals.py`) | 코스닥(.KQ)은 `/quote/kosdaq/{code}/`, 코스피는 `/quote/krx/{code}/`. 분석 대상 종목만 stockanalysis.com의 `/statistics/`(PER, 선행 PER, PBR, PEG, ROE, 영업이익률, FCF 마진, 부채비율, 3년 매출성장 전망, 배당)와 메인 페이지(Sector)를 조회합니다. `fund_cache.json`에 7일 캐시하고, 실패하면 오래된 캐시를 씁니다. 4개 축(가치·수익성·안정성·성장)의 통과 비율로 A/B/C/D 등급을 매기며, 평가 가능 축이 2개 미만이면 N/A입니다. 금융업(Sector가 Financials)은 PBR·ROE 기준을 쓰고 안정성은 평가하지 않습니다. D등급은 멀티 agent 판정에서 '제외'가 됩니다. 상세 기준은 `fundamentals.py` docstring에 있습니다. |
-| ETF별 추세 요약 (`closing_section`) | ETF 자체 추세(`SPY`, `QQQ`, `069500.KS`를 `turn.analyze`로 판정), 상위 종목 중 상승(전환+유지) 비중과 하락추세 비중(전일 대비 변화), 상위 3종목 상태. 판단은 상승 60% 이상이면 강세, 하락 60% 이상이면 약세, 그 외는 혼조 |
-| 매수 판단 (멀티 agent) | 규칙 기반 매수 추천(추세전환·눌림목·돌파 대기)과 `ai_review.py`는 2026-11-27에 멀티 agent로 대체했습니다. 선정·분석·판정 규칙은 `docs/agents_design.md`와 리포트 하단 판정 기준 표에 있습니다. LLM은 Claude Code CLI(구독 인증, `ANTHROPIC_API_KEY`는 호출 환경에서 제거, cron PATH 대비 `CLAUDE_BIN`), 같은 날 같은 입력이면 `daily_report/data/llm/`의 결과를 재사용합니다. 끄기: 파이프라인 전체 `QUANT_AGENTS=0`, LLM만 `QUANT_LLM=0` |
+| 보유종목 분석 (`holdings_report.py`) | 기술: 이동평균선(5·20·50·120·200일), 거래량, MACD, 볼린저밴드, 6개월 고점·저점 피보나치 되돌림, RSI, 52주 범위를 일봉 종가로 계산하고 6개월 SVG 그래프로 표시(뷰어 CSP 때문에 스크립트 없음). 펀더멘털: `fundamentals.py` 지표·등급과 stockanalysis 재무제표(최근 12개월 + 5개 회계연도), ETF와 우선주는 재무 페이지가 없어 생략. 최근 시황: 시장 대표 ETF(코스피 KODEX 200, 코스닥 KODEX 코스닥150, 미국 SPY) 대비 1일·1주·1개월·3개월 등락은 코드가 계산하고, LLM(opus, 5종목당 1회)이 상단 시장 지표·시장심리와 네이버·Yahoo RSS의 최근 14일 기사를 근거로 흐름, 시장 환경, 상승·하락 요인, 지켜볼 점을 분석. 뉴스 목록과 링크는 사용자 요청(2026-12-30)으로 싣지 않음. LLM 실패나 `QUANT_LLM=0`이면 등락 비교 표만 표시 |
+| 멀티 agent (`/stock` 전용) | 선정·분석·판정 규칙은 `docs/agents_design.md`에 있습니다. LLM은 Claude Code CLI(구독 인증, `ANTHROPIC_API_KEY`는 호출 환경에서 제거, cron PATH 대비 `CLAUDE_BIN`), 같은 날 같은 입력이면 `daily_report/data/llm/`의 결과를 재사용합니다. LLM 끄기: `QUANT_LLM=0` |
 | 수동 실행 | `./run_daily.sh` 또는 `python3 daily_report.py` |
 | 분석 대상 수 | `turn.py`의 `LIMITS = {"SPY": 30, "QQQ": 30, "KODEX200": 50}`. 소스가 부족하면 받을 수 있는 만큼만 분석하고, 리포트 상단에 "(요청 N개, 소스 한계)"로 표시합니다. |
 | 전체 목록 CSV | `holdings/qqq_full.csv`, `holdings/k200_full.csv`가 있으면 stockanalysis보다 우선 사용합니다. 형식은 헤더 1줄 + `ticker,name,weight(%)`이고, 한국 종목은 6자리 코드입니다. `daily_report.py`가 매일 자동으로 다시 만들며(`build_k200_csv`, `build_qqq_csv`), 갱신에 실패하면 기존 파일을 유지합니다. 수동으로 넣은 파일은 다음 실행에서 덮어써집니다. |
